@@ -90,6 +90,11 @@
           <input id="section" placeholder="FF NORMAL" value="FF NORMAL" autocomplete="off">
         </div>
       </div>
+      <label for="game">Game (separate dashboard in app)</label>
+      <select id="game">
+        <option value="normal">Free Fire Normal</option>
+        <option value="max">Free Fire MAX</option>
+      </select>
       <label for="category">Category (tab in app)</label>
       <select id="category">
         <option value="aim">AIM</option>
@@ -266,6 +271,12 @@ function uid() {
   return 'p-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
+function patchGame(p) {
+  const raw = String(p.game || '').toLowerCase();
+  if (raw) return (raw.includes('max') || raw.includes('pubg')) ? 'max' : 'normal';
+  return /max/i.test(p.section || '') ? 'max' : 'normal';
+}
+
 function render() {
   const list = $('list');
   const count = $('countPill');
@@ -295,8 +306,13 @@ function render() {
     badge.className = 'badge ' + (p.category || 'aim');
     badge.textContent = (p.category || 'aim').toUpperCase();
     meta.appendChild(badge);
+    const gameLabel = patchGame(p) === 'max' ? 'FF MAX' : 'FF NORMAL';
+    const gameBadge = document.createElement('span');
+    gameBadge.className = 'badge';
+    gameBadge.textContent = gameLabel;
+    meta.appendChild(gameBadge);
     const rest = document.createElement('span');
-    rest.textContent = `${p.subtitle || 'SAFE'} • ${p.section || 'FF NORMAL'} • ${p.fileName}`;
+    rest.textContent = `${p.subtitle || 'SAFE'} • ${p.fileName}`;
     meta.appendChild(rest);
 
     main.appendChild(name);
@@ -337,6 +353,7 @@ function resetForm() {
   $('name').value = '';
   $('subtitle').value = '';
   $('section').value = 'FF NORMAL';
+  $('game').value = 'normal';
   $('category').value = 'aim';
   $('file').value = '';
   $('fileNote').textContent = '';
@@ -351,7 +368,8 @@ function startEdit(id) {
   $('editorTitle').textContent = 'Edit Patch';
   $('name').value = p.name || '';
   $('subtitle').value = p.subtitle || '';
-  $('section').value = p.section || 'FF NORMAL';
+  $('section').value = p.section || (patchGame(p) === 'max' ? 'FF MAX' : 'FF NORMAL');
+  $('game').value = patchGame(p);
   $('category').value = p.category || 'aim';
   $('file').value = '';
   $('fileNote').textContent = p.fileName ? `(current: ${p.fileName})` : '';
@@ -364,7 +382,8 @@ async function savePatch() {
   if (busy) return;
   const name = $('name').value.trim();
   const subtitle = $('subtitle').value.trim() || 'SAFE';
-  const section = $('section').value.trim() || 'FF NORMAL';
+  const game = $('game').value === 'max' ? 'max' : 'normal';
+  const section = $('section').value.trim() || (game === 'max' ? 'FF MAX' : 'FF NORMAL');
   const category = $('category').value;
   const fileInput = $('file');
   const file = fileInput.files && fileInput.files[0];
@@ -395,6 +414,7 @@ async function savePatch() {
       existing.name = name;
       existing.subtitle = subtitle;
       existing.section = section;
+      existing.game = game;
       existing.category = category;
       existing.fileName = fileName;
       existing.size = size;
@@ -402,7 +422,7 @@ async function savePatch() {
       patches = patches.map((p) => p.id === existing.id ? existing : p);
     } else {
       patches = [...patches, {
-        id: uid(), name, subtitle, section, category, fileName,
+        id: uid(), name, subtitle, game, section, category, fileName,
         size, updatedAt: now, createdAt: now
       }];
     }
@@ -487,6 +507,9 @@ $('connectBtn').onclick = connect;
 $('token').addEventListener('keydown', (e) => { if (e.key === 'Enter') connect(); });
 $('saveBtn').onclick = savePatch;
 $('cancelBtn').onclick = resetForm;
+$('game').addEventListener('change', () => {
+  $('section').value = $('game').value === 'max' ? 'FF MAX' : 'FF NORMAL';
+});
 
 (async function init() {
   if (token) {
