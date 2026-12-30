@@ -41,7 +41,7 @@ enum BackendConfig {
     private static func fetchLookupURL() async -> URL? {
         var request = URLRequest(url: lookupURL)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.timeoutInterval = 8
+        request.timeoutInterval = 4
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
