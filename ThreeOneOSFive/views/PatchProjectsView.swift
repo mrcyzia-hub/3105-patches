@@ -8,7 +8,13 @@ private enum PatchPackagePickerPolicy {
     static let copiesSelectedDocument = true
 }
 
-/// The only screen of the app: a library of `.3105` patch packages.
+
+extension Notification.Name {
+    /// Posted whenever a patch is applied or restored so every toggle stays in sync.
+    static let patchActivationDidChange = Notification.Name("mrcy.patchActivationDidChange")
+}
+
+/// The only screen of the app: MRCY External branded patch library.
 struct PatchProjectsView: View {
     @Environment(\.appLanguage) private var language
     @EnvironmentObject private var draftCoordinator: PatchDraftCoordinator
@@ -56,37 +62,50 @@ struct PatchProjectsView: View {
             ZStack {
                 AppBackground()
 
-                VStack(spacing: 0) {
-                    AppSearchField(
-                        text: $searchText,
-                        prompt: language.text("installed.search"),
-                        clearLabel: language.text("common.clear")
-                    )
+                ScrollView {
+                    VStack(spacing: 14) {
+                        MRCYWordmark()
+                            .padding(.top, 6)
 
-                    if store.items.isEmpty && store.isBusy {
-                        loadingState
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if store.items.isEmpty {
-                        ScrollView {
+                        statusCard
+                            .padding(.horizontal, 16)
+
+                        AppSearchField(
+                            text: $searchText,
+                            prompt: language.text("installed.search"),
+                            clearLabel: language.text("common.clear")
+                        )
+
+                        if store.items.isEmpty && store.isBusy {
+                            loadingState
+                        } else if store.items.isEmpty {
                             emptyState
-                                .padding(.horizontal, 20)
-                                .padding(.top, 28)
-                        }
-                        .scrollDismissesKeyboard(.interactively)
-                    } else if filteredItems.isEmpty {
-                        ScrollView {
+                                .padding(.horizontal, 16)
+                        } else if filteredItems.isEmpty {
                             searchEmptyState
-                                .padding(.horizontal, 20)
-                                .padding(.top, 28)
+                                .padding(.horizontal, 16)
+                        } else {
+                            sectionHeader
+                                .padding(.horizontal, 16)
+
+                            LazyVStack(spacing: 10) {
+                                ForEach(filteredItems) { item in
+                                    PatchCardRow(item: item, store: store)
+                                }
+                            }
+                            .padding(.horizontal, 16)
                         }
-                        .scrollDismissesKeyboard(.interactively)
-                    } else {
-                        patchList
+
+                        brandBanner
+                            .padding(.horizontal, 16)
+                            .padding(.top, 4)
                     }
+                    .padding(.bottom, 28)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
-            .navigationTitle(language.text("patch.title"))
-            .navigationBarTitleDisplayMode(.large)
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -107,7 +126,7 @@ struct PatchProjectsView: View {
                         } else {
                             Image(systemName: "plus.circle.fill")
                                 .font(.title3)
-                                .symbolRenderingMode(.hierarchical)
+                                .foregroundStyle(AppTheme.brandGradient)
                         }
                     }
                     .disabled(store.isBusy)
@@ -158,82 +177,113 @@ struct PatchProjectsView: View {
         }
     }
 
-    // MARK: - Content
+    // MARK: - Brand header
 
-    private var patchList: some View {
-        List {
-            Section {
-                ForEach(filteredItems) { item in
-                    itemRow(item)
+    private var statusCard: some View {
+        HStack(spacing: 14) {
+            AppLogo(size: 66)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(AppTheme.accent)
+                    Text("MRCY")
+                        .foregroundStyle(.white)
+                    Text("External")
+                        .foregroundStyle(AppTheme.accent)
                 }
-                .onDelete { offsets in
-                    offsets.map { filteredItems[$0] }.forEach(store.delete)
+                .font(.system(size: 20, weight: .black, design: .rounded))
+
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 8, height: 8)
+                        .shadow(color: Color.green.opacity(0.9), radius: 4)
+                    Text("Online • Premium Panel")
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
                 }
-            } header: {
-                libraryHeader
+
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.shield.fill")
+                    Text("100% Safe  |  All Time")
+                }
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(AppTheme.accent.opacity(0.32), in: Capsule())
+                .overlay(Capsule().strokeBorder(AppTheme.accent.opacity(0.55), lineWidth: 0.8))
             }
+
+            Spacer(minLength: 0)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .animation(.easeInOut(duration: 0.2), value: filteredItems.map(\.id))
+        .appCard(padding: 14)
     }
 
-    private var libraryHeader: some View {
-        HStack(spacing: 14) {
-            AppLogo(size: 46)
+    private var sectionHeader: some View {
+        HStack(spacing: 12) {
+            AppRowIcon(systemName: "shippingbox.fill", symbolSize: 17, frameSize: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(language.text("patch.library_title"))
                     .font(.system(.headline, design: .rounded).weight(.bold))
                     .foregroundStyle(.primary)
                 Text(language.text("patch.library_subtitle", Int64(store.items.count)))
-                    .font(.footnote)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
+            HStack(spacing: 4) {
+                Image(systemName: "crown.fill")
+                Text("\(store.items.count)")
+            }
+            .font(.caption.weight(.bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(AppTheme.brandGradient, in: Capsule())
+            .shadow(color: AppTheme.accent.opacity(0.6), radius: 6, x: 0, y: 2)
         }
-        .textCase(nil)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
-        .padding(.horizontal, 4)
+        .appCard(padding: 12)
     }
 
-    @ViewBuilder
-    private func itemRow(_ item: PatchLibraryItem) -> some View {
-        Group {
-            if item.isLocked {
-                Button {
-                    store.requestUnlock(for: item)
-                } label: {
-                    PatchProjectRow(item: item, language: language)
+    private var brandBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "shield.lefthalf.filled")
+                .font(.title2)
+                .foregroundStyle(AppTheme.brandGradient)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text("MRCY")
+                        .foregroundStyle(.white)
+                    Text("Panel Store")
+                        .foregroundStyle(AppTheme.accent)
                 }
-                .buttonStyle(.plain)
-            } else {
-                NavigationLink {
-                    PatchProjectDetailView(store: store, projectID: item.id)
-                } label: {
-                    PatchProjectRow(item: item, language: language)
-                }
-                .buttonStyle(.plain)
+                .font(.system(.subheadline, design: .rounded).weight(.black))
+                Text("Premium Quality • Trusted Panel")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 6)
+
+            VStack(spacing: 2) {
+                Image(systemName: "crown.fill")
+                    .foregroundStyle(AppTheme.brandGradient)
+                Text("Enjoy Gaming")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
             }
         }
-        .appCard(padding: 14)
-        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
+        .appCard(padding: 12)
     }
+
+    // MARK: - States
 
     private var emptyState: some View {
         VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(AppTheme.accentSoft)
-                    .frame(width: 92, height: 92)
-                Image(systemName: "shippingbox.fill")
-                    .font(.system(size: 36, weight: .semibold))
-                    .foregroundStyle(AppTheme.brandGradient)
-            }
-            .padding(.bottom, 4)
+            AppRowIcon(systemName: "shippingbox.fill", symbolSize: 32, frameSize: 88)
 
             Text(language.text("installed.empty_title"))
                 .font(.system(.title3, design: .rounded).weight(.bold))
@@ -248,7 +298,7 @@ struct PatchProjectsView: View {
                     showCreate = true
                 } label: {
                     Label(language.text("patch.new"), systemImage: "plus")
-                        .fontWeight(.semibold)
+                        .font(.system(.subheadline, design: .rounded).weight(.bold))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -258,7 +308,7 @@ struct PatchProjectsView: View {
                     showImporter = true
                 } label: {
                     Label(language.text("patch.import"), systemImage: "square.and.arrow.down")
-                        .fontWeight(.semibold)
+                        .font(.system(.subheadline, design: .rounded).weight(.bold))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
@@ -282,14 +332,7 @@ struct PatchProjectsView: View {
 
     private var searchEmptyState: some View {
         VStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(AppTheme.accentSoft)
-                    .frame(width: 72, height: 72)
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-            }
+            AppRowIcon(systemName: "magnifyingglass", symbolSize: 28, frameSize: 72)
             Text(language.text("patch.search_empty"))
                 .font(.system(.headline, design: .rounded).weight(.bold))
             Text(language.text("patch.search_empty_message"))
@@ -308,64 +351,164 @@ struct PatchProjectsView: View {
     }
 }
 
-// MARK: - Row
+// MARK: - Patch card row (one ON/OFF switch per patch)
 
-private struct PatchProjectRow: View {
+private struct PatchCardRow: View {
+    @Environment(\.appLanguage) private var language
     let item: PatchLibraryItem
-    let language: AppLanguage
+    @ObservedObject var store: PatchProjectStore
+    @State private var isOn = false
+    @State private var isWorking = false
+    @State private var actionAlert: PatchStoreAlert?
+    @State private var restoreChangedPaths: [String] = []
+    @State private var showChangedRestoreConfirmation = false
+
+    private var toggleBinding: Binding<Bool> {
+        Binding(
+            get: { isOn },
+            set: { newValue in
+                guard !isWorking else { return }
+                if item.isLocked {
+                    store.requestUnlock(for: item)
+                    return
+                }
+                if newValue {
+                    applyPatch()
+                } else {
+                    restorePatch()
+                }
+            }
+        )
+    }
 
     var body: some View {
+        HStack(spacing: 10) {
+            linkLabel
+
+            if isWorking {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            Toggle("", isOn: toggleBinding)
+                .labelsHidden()
+                .toggleStyle(SwitchToggleStyle(tint: AppTheme.accent))
+                .disabled(isWorking)
+                .accessibilityLabel(Text(item.project?.name ?? language.text("patch.locked_project")))
+        }
+        .appCard(padding: 12)
+        .onAppear(perform: refreshState)
+        .onReceive(NotificationCenter.default.publisher(for: .patchActivationDidChange)) { _ in
+            refreshState()
+        }
+        .alert(item: $actionAlert) { alert in
+            Alert(
+                title: Text(language.text(alert.titleKey)),
+                message: Text(alert.message(language: language)),
+                dismissButton: .default(Text(language.text("common.ok")))
+            )
+        }
+        .confirmationDialog(
+            language.text("patch.restore_changed_title"),
+            isPresented: $showChangedRestoreConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(language.text("patch.restore_changed_action"), role: .destructive) {
+                restorePatch(allowChangedTargets: true)
+            }
+            Button(language.text("common.cancel"), role: .cancel) {}
+        } message: {
+            Text(changedRestoreMessage)
+        }
+        .contextMenu {
+            Button(role: .destructive) {
+                store.delete(item)
+            } label: {
+                Label(language.text("common.delete"), systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var linkLabel: some View {
+        if item.isLocked {
+            Button {
+                store.requestUnlock(for: item)
+            } label: {
+                rowContent
+            }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink {
+                PatchProjectDetailView(store: store, projectID: item.id)
+            } label: {
+                rowContent
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var rowContent: some View {
         HStack(spacing: 12) {
             AppRowIcon(
-                systemName: item.isLocked ? "lock.doc.fill" : "shippingbox.fill",
-                tint: item.isLocked ? .orange : AppTheme.accent,
-                symbolSize: 18,
-                frameSize: 44
+                systemName: item.isLocked ? "lock.fill" : "shippingbox.fill",
+                tint: isOn ? AppTheme.accentSecondary : AppTheme.accent,
+                symbolSize: 19,
+                frameSize: 48
             )
-            VStack(alignment: .leading, spacing: 4) {
+
+            VStack(alignment: .leading, spacing: 3) {
                 Text(item.project?.name ?? language.text("patch.locked_project"))
-                    .font(.system(.body, design: .rounded).weight(.semibold))
+                    .font(.system(.body, design: .rounded).weight(.bold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                HStack(spacing: 6) {
-                    PatchKindBadge(language: language)
-                    if let author = item.project?.author, !author.isEmpty {
-                        Text(language.text("patch.by_author", author))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Text(rowDetail)
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(language.text("installed.kind.patch"))
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .background(AppTheme.accentSoft, in: Capsule())
+                    if item.summary.isPasswordProtected {
+                        Image(systemName: "key.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(language.text("patch.password_protected"))
+                    }
+                    if item.project?.isPrivate == true {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.accent)
+                            .accessibilityLabel(language.text("patch.private"))
+                    }
+                }
             }
+
             Spacer(minLength: 4)
-            if item.summary.isPasswordProtected {
-                Image(systemName: "key.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(language.text("patch.password_protected"))
-            }
-            if item.project?.isPrivate == true {
-                Image(systemName: "eye.slash.fill")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.accent)
-                    .accessibilityLabel(language.text("patch.private"))
-            }
-            Image(systemName: "chevron.right")
+
+            Image(systemName: "chevron.right.2")
                 .font(.caption.weight(.bold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(AppTheme.accent.opacity(0.9))
                 .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
     }
 
-    private var rowDetail: String {
+    private var subtitle: String {
         if item.isLocked {
             return language.text("patch.tap_to_unlock")
         }
+        if let author = item.project?.author, !author.isEmpty {
+            return language.text("patch.by_author", author)
+        }
+        return rowDetail
+    }
+
+    private var rowDetail: String {
         if item.project?.isPrivate == true, !item.isAuthorCopy {
             return language.text("patch.private_received")
         }
@@ -376,24 +519,131 @@ private struct PatchProjectRow: View {
             Int64((item.project?.rules.count ?? 0) + (item.project?.directories.count ?? 0))
         )
     }
-}
 
-private struct PatchKindBadge: View {
-    let language: AppLanguage
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "shippingbox.fill")
-                .accessibilityHidden(true)
-            Text(language.text("installed.kind.patch"))
+    private var changedRestoreMessage: String {
+        guard item.project?.isPrivate != true || item.isAuthorCopy else {
+            return language.text(
+                "patch.restore_changed_private_message",
+                Int64(restoreChangedPaths.count)
+            )
         }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(AppTheme.accent)
-        .padding(.horizontal, 8)
-        .frame(height: 22)
-        .background(AppTheme.accentSoft, in: Capsule())
-        .fixedSize()
-        .accessibilityElement(children: .combine)
+        var visiblePaths = restoreChangedPaths.prefix(5).joined(separator: "\n")
+        if restoreChangedPaths.count > 5 {
+            visiblePaths += "\n…"
+        }
+        return language.text(
+            "patch.restore_changed_message",
+            Int64(restoreChangedPaths.count),
+            visiblePaths
+        )
+    }
+
+    private func refreshState() {
+        isOn = DevicePatchService.latestReceipt(projectID: item.id) != nil
+    }
+
+    private func applyPatch() {
+        guard let baseProject = item.project else { return }
+        isWorking = true
+        Task.detached(priority: .userInitiated) {
+            do {
+                let project = item.summary.schemaVersion >= 2 && item.canInspectContents
+                    ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
+                    : baseProject
+                _ = try DevicePatchService.apply(project: project)
+                await MainActor.run {
+                    isWorking = false
+                    isOn = DevicePatchService.latestReceipt(projectID: item.id) != nil
+                    store.reload()
+                    NotificationCenter.default.post(name: .patchActivationDidChange, object: nil)
+                }
+            } catch let error as PatchPackageError {
+                await MainActor.run {
+                    isWorking = false
+                    isOn = false
+                    actionAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: errorKey(for: error),
+                        messageArgument: errorArgument(for: error)
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    isWorking = false
+                    isOn = false
+                    actionAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: "patch.error.apply"
+                    )
+                }
+            }
+        }
+    }
+
+    private func restorePatch(allowChangedTargets: Bool = false) {
+        guard let activeReceipt = DevicePatchService.latestReceipt(projectID: item.id) else {
+            isOn = false
+            return
+        }
+        isWorking = true
+        Task.detached(priority: .userInitiated) {
+            do {
+                if !allowChangedTargets {
+                    let inspection = try DevicePatchService.inspectRestore(receipt: activeReceipt)
+                    if !inspection.changedTargets.isEmpty {
+                        await MainActor.run {
+                            isWorking = false
+                            restoreChangedPaths = inspection.changedTargets.map(\.displayPath)
+                            showChangedRestoreConfirmation = true
+                        }
+                        return
+                    }
+                }
+                try DevicePatchService.restore(
+                    receipt: activeReceipt,
+                    allowChangedTargets: allowChangedTargets
+                )
+                await MainActor.run {
+                    isWorking = false
+                    isOn = DevicePatchService.latestReceipt(projectID: item.id) != nil
+                    store.reload()
+                    NotificationCenter.default.post(name: .patchActivationDidChange, object: nil)
+                }
+            } catch let error as PatchPackageError {
+                await MainActor.run {
+                    isWorking = false
+                    isOn = DevicePatchService.latestReceipt(projectID: item.id) != nil
+                    actionAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: errorKey(for: error),
+                        messageArgument: errorArgument(for: error)
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    isWorking = false
+                    isOn = DevicePatchService.latestReceipt(projectID: item.id) != nil
+                    actionAlert = PatchStoreAlert(
+                        titleKey: "common.failed",
+                        messageKey: "patch.error.restore"
+                    )
+                }
+            }
+        }
+    }
+
+    private func errorKey(for error: PatchPackageError) -> String {
+        guard item.project?.isPrivate == true, !item.isAuthorCopy else {
+            return error.localizationKey
+        }
+        return "patch.error.private_operation"
+    }
+
+    private func errorArgument(for error: PatchPackageError) -> String? {
+        guard item.project?.isPrivate == true, !item.isAuthorCopy else {
+            return error.localizationArgument
+        }
+        return nil
     }
 }
 
@@ -698,6 +948,9 @@ private struct PatchProjectDetailView: View {
         .onAppear {
             receipt = DevicePatchService.latestReceipt(projectID: projectID)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .patchActivationDidChange)) { _ in
+            receipt = DevicePatchService.latestReceipt(projectID: projectID)
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 if isWorking {
@@ -837,6 +1090,7 @@ private struct PatchProjectDetailView: View {
                     store.reload()
                     receipt = DevicePatchService.latestReceipt(projectID: projectID)
                     isWorking = false
+                    NotificationCenter.default.post(name: .patchActivationDidChange, object: nil)
                     actionAlert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.applied_message")
                 }
             } catch let error as PatchPackageError {
@@ -920,6 +1174,7 @@ private struct PatchProjectDetailView: View {
                     await MainActor.run {
                         receipt = DevicePatchService.latestReceipt(projectID: projectID)
                         isWorking = false
+                        NotificationCenter.default.post(name: .patchActivationDidChange, object: nil)
                         actionAlert = PatchStoreAlert(
                             titleKey: "common.done",
                             messageKey: "patch.restored_message"
@@ -965,6 +1220,7 @@ private struct PatchProjectDetailView: View {
                 await MainActor.run {
                     receipt = DevicePatchService.latestReceipt(projectID: projectID)
                     isWorking = false
+                    NotificationCenter.default.post(name: .patchActivationDidChange, object: nil)
                     actionAlert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.restored_message")
                 }
             } catch let error as PatchPackageError {
