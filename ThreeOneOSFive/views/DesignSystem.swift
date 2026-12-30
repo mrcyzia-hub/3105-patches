@@ -77,6 +77,18 @@ enum AppTheme {
         endPoint: .bottomTrailing
     )
 
+    /// Metallic silver gradient for the MRCY wordmark.
+    static let metalGradient = LinearGradient(
+        colors: [
+            Color(white: 0.98),
+            Color(white: 0.72),
+            Color(white: 0.95),
+            Color(white: 0.60)
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+
     /// Red gradient for filled pill buttons.
     static let pillGradient = LinearGradient(
         colors: [
