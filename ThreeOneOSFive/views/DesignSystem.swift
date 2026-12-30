@@ -214,7 +214,7 @@ struct AppRowIcon: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: frameSize * 0.28, style: .continuous)
+            Circle()
                 .fill(
                     RadialGradient(
                         colors: [
@@ -226,7 +226,7 @@ struct AppRowIcon: View {
                         endRadius: frameSize
                     )
                 )
-            RoundedRectangle(cornerRadius: frameSize * 0.28, style: .continuous)
+            Circle()
                 .strokeBorder(tint.opacity(0.85), lineWidth: max(1.2, frameSize * 0.035))
             Image(systemName: systemName)
                 .font(.system(size: symbolSize, weight: .semibold))
