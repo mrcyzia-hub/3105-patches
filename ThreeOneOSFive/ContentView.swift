@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The app is now focused on one thing only: `.3105` patch packages.
+/// The app is focused on one thing only: `.3105` patch packages with MRCY branding.
 struct ContentView: View {
     @EnvironmentObject private var patchStore: PatchProjectStore
 
@@ -8,6 +8,7 @@ struct ContentView: View {
         PatchProjectsView()
             .tint(AppTheme.accent)
             .imageScale(.small)
+            .preferredColorScheme(.dark)
             .patchStorePresentation(patchStore)
     }
 }
