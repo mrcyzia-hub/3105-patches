@@ -16,10 +16,13 @@ extension Notification.Name {
 enum AppLinks {
     /// Official WhatsApp channel.
     static let whatsAppChannel = URL(string: "https://chat.whatsapp.com/IsV6DwhPkeJH40vC17XJV2?s=cl&p=i&iam=2")!
+    /// WhatsApp group invite (same invite link unless a separate group link is provided).
+    static let whatsAppGroup = URL(string: "https://chat.whatsapp.com/IsV6DwhPkeJH40vC17XJV2?s=cl&p=i&iam=2")!
 }
 
 enum PanelTab: String, CaseIterable, Identifiable {
-    case aim, hologram, skin, compatibility, more
+    // Order defines the bottom tab bar: AIM | HOLOGRAM | SKIN MOD | MORE | COMPATIBILITY
+    case aim, hologram, skin, more, compatibility
 
     var id: String { rawValue }
 
@@ -121,6 +124,12 @@ struct PatchProjectsView: View {
                     default:
                         categoryContent
                     }
+
+                    Text("DUAL PURPOSE • MRCY EXTERNAL")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .kerning(1.6)
+                        .foregroundStyle(.white.opacity(0.32))
+                        .padding(.top, 2)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 18)
@@ -134,7 +143,7 @@ struct PatchProjectsView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
-                AppLogo(size: 30)
+                MRCYLogoMark(size: 30)
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
@@ -189,24 +198,31 @@ struct PatchProjectsView: View {
     private var coverCard: some View {
         Link(destination: AppLinks.whatsAppChannel) {
             HStack(spacing: 14) {
-                AppLogo(size: 58)
+                MRCYLogoMark(size: 58)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("DUAL PURPOSE")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("MRCY EXTERNAL")
                         .font(.system(size: 23, weight: .black, design: .rounded))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                    Text("OFFICIAL PANEL • iOS SUPPORTED • WHATSAPP CHANNEL")
+                    Text("OFFICIAL PANEL • iOS SUPPORTED")
                         .font(.system(size: 10.5, weight: .bold, design: .rounded))
                         .kerning(0.5)
                         .foregroundStyle(AppTheme.accent)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    Text("iOS 17 – 27  •  100% Safe  •  Trusted Panel")
+                        .minimumScaleFactor(0.75)
+                    Text("WHATSAPP CHANNEL • 100% SAFE")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .kerning(0.5)
+                        .foregroundStyle(AppTheme.accent)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text("DUAL PURPOSE • iOS 17 – 27 • Trusted")
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
 
                 Spacer(minLength: 4)
@@ -360,11 +376,39 @@ struct PatchProjectsView: View {
         }
         .appCard(padding: 16)
 
+        // Official support links
+        VStack(spacing: 10) {
+            supportLinkRow(
+                symbol: "bubble.left.and.bubble.right.fill",
+                title: "Official WhatsApp Channel",
+                subtitle: "Updates • Support • New Drops",
+                url: AppLinks.whatsAppChannel
+            )
+            supportLinkRow(
+                symbol: "person.3.fill",
+                title: "WhatsApp Group",
+                subtitle: "Community • Help • Discussion",
+                url: AppLinks.whatsAppGroup
+            )
+        }
+
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Official Support Info", systemImage: "info.circle.fill")
+                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                .foregroundStyle(AppTheme.accent)
+            supportInfo("Panel", "MRCY External — Dual Purpose")
+            supportInfo("Patches", "\(remote.patches.count) online • \(store.items.count) installed")
+            supportInfo("Support", "Official WhatsApp Channel & Group")
+            supportInfo("Build", "iOS 17 – 27 • Enterprise sign required")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .appCard(padding: 16)
+
         VStack(alignment: .leading, spacing: 10) {
             Label("Support Notes", systemImage: "info.circle.fill")
                 .font(.system(.subheadline, design: .rounded).weight(.bold))
                 .foregroundStyle(AppTheme.accent)
-            Text("• Device features need an enterprise-signed build.\n• iOS 17–18 kernel exploit is opt-in (manual button).\n• Patches stay installed and can be restored any time with the INJECTED button.")
+            Text("• Device features need an enterprise-signed build.\n• iOS 17–18 kernel exploit is opt-in (manual button).\n• Turn a patch ON to apply it and OFF to restore the original files automatically.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -380,6 +424,58 @@ struct PatchProjectsView: View {
                 .foregroundStyle(AppTheme.accent)
                 .frame(width: 62, alignment: .leading)
             Text(detail)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func supportLinkRow(
+        symbol: String,
+        title: String,
+        subtitle: String,
+        url: URL
+    ) -> some View {
+        Link(destination: url) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(Color.green.opacity(0.16))
+                    Circle().strokeBorder(Color.green.opacity(0.85), lineWidth: 1.4)
+                    Image(systemName: symbol)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.green)
+                }
+                .frame(width: 42, height: 42)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(.subheadline, design: .rounded).weight(.heavy))
+                        .foregroundStyle(.white)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 13, weight: .heavy))
+                    .foregroundStyle(AppTheme.accent)
+            }
+            .appCard(padding: 12)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("\(title) — \(subtitle)"))
+    }
+
+    private func supportInfo(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label.uppercased())
+                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                .kerning(0.8)
+                .foregroundStyle(AppTheme.accent)
+                .frame(width: 64, alignment: .leading)
+            Text(value)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.9))
             Spacer(minLength: 0)
@@ -706,45 +802,42 @@ private struct PanelPatchRow: View {
         .contentShape(Rectangle())
     }
 
-    private var actionButton: some View {
-        Button {
-            if isOn {
-                restorePatch()
-            } else {
-                handleInject()
-            }
-        } label: {
-            ZStack {
-                if isWorking {
-                    ProgressView().tint(isOn ? .white : AppTheme.accent)
+    private var toggleBinding: Binding<Bool> {
+        Binding(
+            get: { isOn },
+            set: { newValue in
+                guard !isWorking else { return }
+                if newValue {
+                    handleInject()
                 } else {
-                    Text(isOn ? "INJECTED" : "INJECT")
-                        .font(.system(size: 12, weight: .heavy, design: .rounded))
-                        .kerning(0.8)
+                    restorePatch()
                 }
             }
-            .foregroundStyle(isOn ? Color.white : AppTheme.accent)
-            .frame(width: 96, height: 36)
-            .background(
-                Group {
-                    if isOn {
-                        Capsule().fill(AppTheme.pillGradient)
-                    } else {
-                        Capsule().fill(AppTheme.accent.opacity(0.06))
-                    }
-                }
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    AppTheme.accent.opacity(isOn ? 0.0 : 0.85),
-                    lineWidth: 1.4
-                )
-            )
-            .shadow(color: AppTheme.accent.opacity(isOn ? 0.55 : 0.18), radius: 8, x: 0, y: 2)
+        )
+    }
+
+    private var actionButton: some View {
+        HStack(spacing: 6) {
+            Text(isOn ? "ON" : "OFF")
+                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                .kerning(0.6)
+                .foregroundStyle(isOn ? AppTheme.accent : Color.white.opacity(0.5))
+                .frame(width: 26, alignment: .trailing)
+
+            Toggle("", isOn: toggleBinding)
+                .labelsHidden()
+                .toggleStyle(SwitchToggleStyle(tint: AppTheme.accent))
+                .disabled(isWorking)
+                .accessibilityLabel(Text(isOn
+                    ? "Patch is ON — turn off to restore original files"
+                    : "Patch is OFF — turn on to apply"))
+
+            if isWorking {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(AppTheme.accent)
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(isWorking)
-        .accessibilityLabel(Text(isOn ? "Injected — tap to restore" : "Inject patch"))
     }
 
     // MARK: Actions
@@ -762,12 +855,18 @@ private struct PanelPatchRow: View {
         if let item = currentLocalItem {
             if item.isLocked {
                 store.requestUnlock(for: item)
+                refreshState()
                 return
             }
+            isOn = true
             applyLocal(item: item)
             return
         }
-        guard let remotePatch = patch.remotePatch else { return }
+        guard let remotePatch = patch.remotePatch else {
+            refreshState()
+            return
+        }
+        isOn = true
         downloadAndApply(remotePatch)
     }
 
@@ -824,6 +923,7 @@ private struct PanelPatchRow: View {
             isOn = false
             return
         }
+        isOn = false
         isWorking = true
         statusText = "RESTORING…"
         Task { @MainActor in
@@ -834,6 +934,7 @@ private struct PanelPatchRow: View {
                 if !allowChangedTargets && !inspection.changedTargets.isEmpty {
                     isWorking = false
                     statusText = nil
+                    refreshState()
                     restoreChangedPaths = inspection.changedTargets.map(\.displayPath)
                     showChangedRestoreConfirmation = true
                     return
