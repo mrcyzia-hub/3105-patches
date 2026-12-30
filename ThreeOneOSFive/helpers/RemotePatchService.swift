@@ -46,6 +46,23 @@ final class RemotePatchService: ObservableObject {
 
     private init() {}
 
+    /// Legacy GitHub-hosted catalog (used automatically when the backend is unreachable).
+    private struct LegacyIndex: Codable {
+        struct Item: Codable {
+            let id: String
+            let name: String
+            let subtitle: String?
+            let category: String
+            let section: String?
+            let game: String?
+            let fileName: String
+            let updatedAt: String?
+        }
+        let patches: [Item]
+    }
+
+    private static let legacyBase = URL(string: "https://raw.githubusercontent.com/mrcyzia-hub/3105-patches/main/patches/")!
+
     @MainActor
     func refresh() async {
         if isLoading { return }
@@ -56,7 +73,7 @@ final class RemotePatchService: ObservableObject {
             let url = base.appendingPathComponent("api/v1/content")
             var request = URLRequest(url: url)
             request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            request.timeoutInterval = 20
+            request.timeoutInterval = 6
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -84,7 +101,38 @@ final class RemotePatchService: ObservableObject {
             patches = flat
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            // Fallback: static catalog in the GitHub repo so the panel keeps working offline.
+            do {
+                var request = URLRequest(url: Self.legacyBase.appendingPathComponent("index.json"))
+                request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                request.timeoutInterval = 15
+                request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    throw URLError(.badServerResponse)
+                }
+                let legacy = try JSONDecoder().decode(LegacyIndex.self, from: data)
+                activeBaseURL = Self.legacyBase
+                patches = legacy.patches.map { item in
+                    let legacyGame = (item.game ?? "").lowercased()
+                    let section = (item.section ?? "").lowercased()
+                    let gameKey = (legacyGame.contains("max") || legacyGame.contains("pubg") || section.contains("max"))
+                        ? "max" : "normal"
+                    return RemotePatch(
+                        id: item.id,
+                        name: item.name,
+                        subtitle: item.subtitle,
+                        icon: nil,
+                        category: item.category.lowercased(),
+                        game: gameKey,
+                        fileName: item.fileName,
+                        updatedAt: item.updatedAt
+                    )
+                }
+                lastError = nil
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
     }
 
