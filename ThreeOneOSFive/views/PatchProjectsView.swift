@@ -14,22 +14,20 @@ extension Notification.Name {
 }
 
 enum AppLinks {
-    /// Official WhatsApp channel.
+    /// Official MRCY WhatsApp channel.
     static let whatsAppChannel = URL(string: "https://chat.whatsapp.com/IsV6DwhPkeJH40vC17XJV2?s=cl&p=i&iam=2")!
 }
 
-/// The two supported games. Patches and dashboards stay completely separate.
+/// The two supported games. Features and patches stay completely separate.
 enum GameChoice: String, CaseIterable, Identifiable {
     case freeFireNormal = "normal"
     case freeFireMax = "max"
 
     var id: String { rawValue }
 
-    var title: String {
-        self == .freeFireNormal ? "FREE FIRE NORMAL" : "FREE FIRE MAX"
+    var shortTitle: String {
+        self == .freeFireNormal ? "FF Normal" : "FF Max"
     }
-
-    var subtitle: String { "ONLINE INJECTORS" }
 
     var gameTag: String {
         self == .freeFireNormal ? "FF NORMAL" : "FF MAX"
@@ -38,67 +36,61 @@ enum GameChoice: String, CaseIterable, Identifiable {
     var gameKey: String { rawValue }
 
     var symbol: String {
-        self == .freeFireNormal ? "scope" : "flame.fill"
+        self == .freeFireNormal ? "bolt.fill" : "crown.fill"
     }
 }
 
 enum PanelTab: String, CaseIterable, Identifiable {
-    // Order defines the bottom tab bar: AIM | HOLOGRAM | SKIN MOD | EXTRAS | INFO
-    case aim, hologram, skin, extras, info
+    // Order defines the bottom tab bar: AIMBOT | HOLOGRAM | MODE SKIN | MORE
+    case aim, hologram, skin, more
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .aim: return "AIM"
-        case .hologram: return "HOLOGRAM"
-        case .skin: return "SKIN MOD"
-        case .extras: return "EXTRAS"
-        case .info: return "INFO"
+        case .aim: return "Aimbot"
+        case .hologram: return "Hologram"
+        case .skin: return "Mode Skin"
+        case .more: return "More"
         }
     }
 
     var symbol: String {
         switch self {
-        case .aim: return "scope"
-        case .hologram: return "viewfinder"
-        case .skin: return "sparkles"
-        case .extras: return "square.grid.2x2"
-        case .info: return "info.circle"
+        case .aim: return "flame.fill"
+        case .hologram: return "square.3.layers.3d"
+        case .skin: return "tshirt.fill"
+        case .more: return "ellipsis"
         }
     }
 
-    var patchCategory: String? {
+    var patchCategory: String {
         switch self {
         case .aim: return "aim"
         case .hologram: return "hologram"
         case .skin: return "skin"
-        default: return nil
+        case .more: return ""
         }
     }
 
-    var categoryTitle: String {
+    var defaultIcon: String {
         switch self {
-        case .aim: return "AIM"
-        case .hologram: return "HOLOGRAM"
-        case .skin: return "SKIN MOD"
-        default: return title
+        case .aim: return "scope"
+        case .hologram: return "cube.transparent"
+        case .skin: return "tshirt.fill"
+        case .more: return "ellipsis"
         }
-    }
-
-    var onlineSubtitle: String {
-        "ONLINE \(categoryTitle) PATCHES"
     }
 }
 
-/// Root panel: first a game selection screen (Free Fire Normal / Free Fire Max),
-/// then that game's own independent dashboard.
+/// Main MRCY External panel: FF Normal / FF Max switch on top, feature list with
+/// ON/OFF switches, and a 4-tab bottom bar.
 struct PatchProjectsView: View {
     @Environment(\.appLanguage) private var language
     @EnvironmentObject private var draftCoordinator: PatchDraftCoordinator
     @EnvironmentObject private var store: PatchProjectStore
     @StateObject private var remote = RemotePatchService.shared
-    @State private var selectedGame: GameChoice?
+    @State private var selectedGame: GameChoice = .freeFireNormal
     @State private var selectedTab: PanelTab = .aim
     @State private var showCreate = false
     @State private var showImporter = false
@@ -122,75 +114,74 @@ struct PatchProjectsView: View {
             ZStack {
                 AppBackground()
 
-                if let game = selectedGame {
-                    dashboard(for: game)
-                } else {
-                    gameSelection
+                ScrollView {
+                    VStack(spacing: 14) {
+                        wordmark
+
+                        gameToggle
+
+                        if selectedTab == .more {
+                            moreContent
+                        } else {
+                            categoryContent
+                        }
+
+                        Text("DUAL PURPOSE • MRCY EXTERNAL")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .kerning(1.6)
+                            .foregroundStyle(.white.opacity(0.32))
+                            .padding(.top, 4)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 18)
                 }
+                .refreshable { await remote.refresh() }
+                .scrollDismissesKeyboard(.interactively)
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { tabBar }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    if selectedGame != nil {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                selectedGame = nil
-                                selectedTab = .aim
-                            }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 12, weight: .heavy))
-                                Text("GAMES")
-                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                    .kerning(1.0)
-                            }
-                            .foregroundStyle(AppTheme.accent)
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 4)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("Back to game selection"))
-                    } else {
-                        MRCYLogoMark(size: 30)
-                    }
-                }
-
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if selectedGame != nil {
-                        Menu {
-                            Button {
-                                showCreate = true
-                            } label: {
-                                Label(language.text("patch.new"), systemImage: "doc.badge.plus")
-                            }
-                            Button {
-                                showImporter = true
-                            } label: {
-                                Label(language.text("patch.import"), systemImage: "square.and.arrow.down")
-                            }
-                            Button {
-                                Task { await remote.refresh() }
-                            } label: {
-                                Label("Refresh online patches", systemImage: "arrow.clockwise")
-                            }
+                    Menu {
+                        Button {
+                            showCreate = true
                         } label: {
-                            if store.isBusy || remote.isLoading {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "plus.circle.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(AppTheme.accent)
-                            }
+                            Label(language.text("patch.new"), systemImage: "doc.badge.plus")
                         }
-                        .accessibilityLabel(Text("Add patch"))
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label(language.text("patch.import"), systemImage: "square.and.arrow.down")
+                        }
+                        Button {
+                            Task { await remote.refresh() }
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        if store.isBusy || remote.isLoading {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(AppTheme.accent)
+                        }
                     }
+                    .accessibilityLabel(Text("Refresh or import patch"))
                 }
             }
-            .task { await remote.refresh() }
+            .task {
+                await remote.refresh()
+                // Live sync: poll the backend so dashboard changes appear automatically.
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 20_000_000_000)
+                    if Task.isCancelled { break }
+                    await remote.refresh()
+                }
+            }
             .sheet(isPresented: $showImporter) { importerSheet }
             .sheet(isPresented: $showCreate) { editorSheet }
             .sheet(item: $draftCoordinator.request) { request in
@@ -210,214 +201,81 @@ struct PatchProjectsView: View {
         }
     }
 
-    // MARK: - Game selection (first screen)
+    // MARK: - Header
 
-    private var gameSelection: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                Text("MRCY EXTERNAL")
-                    .font(.system(size: 28, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.top, 4)
+    private var wordmark: some View {
+        VStack(spacing: 0) {
+            Text("MRCY")
+                .font(.system(size: 46, weight: .black, design: .rounded))
+                .italic()
+                .kerning(2)
+                .foregroundStyle(AppTheme.metalGradient)
+                .shadow(color: AppTheme.accent.opacity(0.45), radius: 12)
+            Text("EXTERNAL")
+                .font(.system(size: 30, weight: .black, design: .rounded))
+                .italic()
+                .kerning(6)
+                .foregroundStyle(AppTheme.brandGradient)
+                .shadow(color: AppTheme.accent.opacity(0.8), radius: 10)
+        }
+        .padding(.top, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("MRCY External"))
+    }
 
-                coverCard
+    // MARK: - Game toggle (FF Normal / FF Max)
 
-                HStack(spacing: 7) {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(AppTheme.accent)
-                    Text("SELECT GAME")
-                        .font(.system(size: 15, weight: .heavy, design: .rounded))
-                        .kerning(1.2)
-                        .foregroundStyle(AppTheme.accent)
-                    Spacer()
-                    Text("2 GAMES")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .kerning(1.2)
-                        .foregroundStyle(.white.opacity(0.45))
-                }
-                .padding(.horizontal, 4)
-                .padding(.top, 2)
-
-                ForEach(GameChoice.allCases) { game in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            selectedTab = .aim
-                            selectedGame = game
-                        }
-                    } label: {
-                        gameCard(game)
+    private var gameToggle: some View {
+        HStack(spacing: 10) {
+            ForEach(GameChoice.allCases) { game in
+                let selected = game == selectedGame
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        selectedGame = game
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Open \(game.title) dashboard"))
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: game.symbol)
+                            .font(.system(size: 15, weight: .heavy))
+                        Text(game.shortTitle)
+                            .font(.system(size: 17, weight: .heavy, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.82))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background(
+                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                            .fill(selected ? AnyShapeStyle(AppTheme.pillGradient) : AnyShapeStyle(AppTheme.cardFill))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                            .strokeBorder(
+                                selected
+                                    ? Color(red: 1.0, green: 0.60, blue: 0.55).opacity(0.95)
+                                    : AppTheme.accent.opacity(0.45),
+                                lineWidth: selected ? 2 : 1.2
+                            )
+                    )
+                    .shadow(color: AppTheme.accent.opacity(selected ? 0.65 : 0.16), radius: selected ? 14 : 6, x: 0, y: 2)
                 }
-
-                Text("MRCY EXTERNAL • SELECT A GAME TO OPEN ITS DASHBOARD")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .kerning(1.4)
-                    .foregroundStyle(.white.opacity(0.35))
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 6)
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("\(game.shortTitle) features"))
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 24)
         }
-        .scrollDismissesKeyboard(.interactively)
     }
 
-    private func gameCard(_ game: GameChoice) -> some View {
-        HStack(spacing: 14) {
-            AppRowIcon(systemName: game.symbol, symbolSize: 22, frameSize: 54)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(game.title)
-                    .font(.system(size: 20, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                Text(game.subtitle)
-                    .font(.system(size: 11, weight: .heavy, design: .rounded))
-                    .kerning(1.3)
-                    .foregroundStyle(AppTheme.accent)
-            }
-
-            Spacer(minLength: 6)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(AppTheme.accent.opacity(0.9))
-                .accessibilityHidden(true)
-        }
-        .appCard(padding: 15)
-    }
-
-    // MARK: - Game dashboard
-
-    private func dashboard(for game: GameChoice) -> some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                Text("MRCY EXTERNAL")
-                    .font(.system(size: 26, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.top, 4)
-
-                coverCard
-
-                switch selectedTab {
-                case .extras:
-                    extrasContent
-                case .info:
-                    infoContent
-                default:
-                    categoryContent(game: game)
-                }
-
-                Text("DUAL PURPOSE • MRCY EXTERNAL")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .kerning(1.6)
-                    .foregroundStyle(.white.opacity(0.32))
-                    .padding(.top, 2)
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 18)
-        }
-        .refreshable { await remote.refresh() }
-        .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) { tabBar }
-    }
-
-    // MARK: - Cover (branding + channel + iOS support)
-
-    private var coverCard: some View {
-        Link(destination: AppLinks.whatsAppChannel) {
-            HStack(spacing: 14) {
-                MRCYLogoMark(size: 58)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("MRCY EXTERNAL")
-                        .font(.system(size: 23, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Text("OFFICIAL PANEL • iOS SUPPORTED")
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .kerning(0.5)
-                        .foregroundStyle(AppTheme.accent)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text("WHATSAPP CHANNEL • 100% SAFE")
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .kerning(0.5)
-                        .foregroundStyle(AppTheme.accent)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text("DUAL PURPOSE • iOS 17 – 27 • Trusted")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
-
-                Spacer(minLength: 4)
-
-                ZStack {
-                    Circle().fill(Color.black.opacity(0.55))
-                    Circle().strokeBorder(AppTheme.accent.opacity(0.85), lineWidth: 1.5)
-                    Image(systemName: "wifi")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(AppTheme.accent)
-                }
-                .frame(width: 42, height: 42)
-                .shadow(color: AppTheme.accent.opacity(0.5), radius: 8)
-            }
-            .appCard(padding: 12)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("MRCY External — Official panel, iOS supported, WhatsApp channel"))
-    }
-
-    // MARK: - Patch category content (per game)
+    // MARK: - Feature list for the selected game
 
     @ViewBuilder
-    private func categoryContent(game: GameChoice) -> some View {
-        let category = selectedTab.patchCategory ?? "aim"
-        let list = remotePatches(in: category, for: game)
-
-        HStack(spacing: 14) {
-            AppRowIcon(systemName: selectedTab.symbol, symbolSize: 21, frameSize: 52)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(selectedTab.categoryTitle)
-                    .font(.system(size: 23, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                Text(selectedTab.onlineSubtitle)
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .kerning(1.2)
-                    .foregroundStyle(AppTheme.accent)
-            }
-            Spacer(minLength: 0)
-        }
-        .appCard(padding: 14)
-
-        HStack(spacing: 7) {
-            Image(systemName: "bolt.fill")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(AppTheme.accent)
-            Text(game.gameTag)
-                .font(.system(size: 15, weight: .heavy, design: .rounded))
-                .kerning(1)
-                .foregroundStyle(AppTheme.accent)
-            Spacer()
-            Text("SELECT PATCH")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .kerning(1.4)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 4)
-        .padding(.top, 2)
+    private var categoryContent: some View {
+        let list = remotePatches(in: selectedTab.patchCategory, for: selectedGame)
 
         if list.isEmpty && remote.isLoading {
             ProgressView()
-                .padding(.vertical, 40)
+                .padding(.vertical, 44)
         } else if list.isEmpty {
             emptyCategoryCard
         } else {
@@ -428,30 +286,32 @@ struct PatchProjectsView: View {
                             id: patch.id,
                             name: patch.name,
                             subtitle: patch.displaySubtitle,
+                            icon: patch.icon ?? "",
+                            section: selectedTab.patchCategory,
                             remotePatch: patch,
                             localItem: remote.installedItem(for: patch, in: store.items)
                         )
                     )
                 }
-            }
-        }
 
-        if let error = remote.lastError {
-            Text("Could not refresh online patches: \(error)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.top, 4)
+                if let error = remote.lastError {
+                    Text("Could not refresh features: \(error)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 4)
+                }
+            }
         }
     }
 
     private var emptyCategoryCard: some View {
         VStack(spacing: 10) {
-            AppRowIcon(systemName: "tray", symbolSize: 22, frameSize: 56)
-            Text("No patches yet")
+            AppRowIcon(systemName: selectedTab.defaultIcon, symbolSize: 22, frameSize: 56)
+            Text("No features yet")
                 .font(.system(.headline, design: .rounded).weight(.bold))
                 .foregroundStyle(.white)
-            Text("Patches added from the Admin Dashboard appear here automatically. Pull down or tap Refresh.")
+            Text("\(selectedGame.shortTitle) • \(selectedTab.title)\nFeatures added from the Admin Dashboard appear here automatically.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -468,88 +328,48 @@ struct PatchProjectsView: View {
         .appCard(padding: 22)
     }
 
-    // MARK: - EXTRAS (intentionally empty for now)
+    // MARK: - MORE (only the official WhatsApp channel)
 
-    @ViewBuilder
-    private var extrasContent: some View {
-        Color.clear
-            .frame(maxWidth: .infinity)
-            .frame(height: 320)
-    }
-
-    // MARK: - INFO
-
-    private var infoContent: some View {
-        VStack(spacing: 10) {
-            infoCard(symbol: "info.circle.fill", title: "ABOUT APP") {
-                Text("MRCY External is an iOS-supported external application with separate Free Fire Normal and Free Fire Max support.")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            infoCard(symbol: "hammer.fill", title: "DEVELOPER") {
-                Text("MRCY")
-                    .font(.system(size: 16, weight: .heavy, design: .rounded))
-                    .foregroundStyle(AppTheme.accent)
-            }
-
-            Link(destination: AppLinks.whatsAppChannel) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        Circle().fill(Color.green.opacity(0.16))
-                        Circle().strokeBorder(Color.green.opacity(0.85), lineWidth: 1.5)
-                        Image(systemName: "bubble.left.and.bubble.right.fill")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(Color.green)
-                    }
-                    .frame(width: 44, height: 44)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("WHATSAPP CHANNEL")
-                            .font(.system(size: 11, weight: .heavy, design: .rounded))
-                            .kerning(1)
-                            .foregroundStyle(AppTheme.accent)
-                        Text("Official MRCY Channel")
-                            .font(.system(size: 14, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                        Text("Tap to join")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 13, weight: .heavy))
-                        .foregroundStyle(AppTheme.accent)
+    private var moreContent: some View {
+        Link(destination: AppLinks.whatsAppChannel) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(Color.green.opacity(0.16))
+                    Circle().strokeBorder(Color.green.opacity(0.85), lineWidth: 1.5)
+                    Image(systemName: "bubble.left.and.bubble.right.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.green)
                 }
-                .appCard(padding: 12)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Official WhatsApp Channel — tap to join"))
-        }
-    }
+                .frame(width: 48, height: 48)
+                .shadow(color: Color.green.opacity(0.45), radius: 8)
 
-    private func infoCard<Content: View>(
-        symbol: String,
-        title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                Image(systemName: symbol)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(AppTheme.accent)
-                Text(title)
-                    .font(.system(size: 11, weight: .heavy, design: .rounded))
-                    .kerning(1.2)
-                    .foregroundStyle(AppTheme.accent)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("OFFICIAL WHATSAPP CHANNEL")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .kerning(1.0)
+                        .foregroundStyle(AppTheme.accent)
+                    Text("MRCY External")
+                        .font(.system(size: 16, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                    Text("Tap to join the official channel")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 4)
+
+                Text("JOIN")
+                    .font(.system(size: 12, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .background(AppTheme.pillGradient, in: Capsule())
+                    .shadow(color: AppTheme.accent.opacity(0.5), radius: 6, x: 0, y: 2)
             }
-            content()
+            .appCard(padding: 12)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .appCard(padding: 14)
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Official WhatsApp Channel — tap to join"))
     }
 
     // MARK: - Bottom tab bar
@@ -564,24 +384,25 @@ struct PatchProjectsView: View {
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: tab.symbol)
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.system(size: 19, weight: .semibold))
+                            .frame(height: 22)
                         Text(tab.title)
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                            .kerning(0.3)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .kerning(0.2)
                             .lineLimit(1)
                             .minimumScaleFactor(0.65)
                     }
-                    .foregroundStyle(selectedTab == tab ? AppTheme.accent : Color.white.opacity(0.62))
+                    .foregroundStyle(selectedTab == tab ? AppTheme.accent : Color.white.opacity(0.68))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 8)
                     .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(selectedTab == tab ? AppTheme.accent.opacity(0.16) : Color.clear)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .strokeBorder(
-                                selectedTab == tab ? AppTheme.accent.opacity(0.6) : Color.clear,
+                                selectedTab == tab ? AppTheme.accent.opacity(0.55) : Color.clear,
                                 lineWidth: 1
                             )
                     )
@@ -589,19 +410,20 @@ struct PatchProjectsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(tab.title))
+                .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .fill(Color(red: 0.065, green: 0.035, blue: 0.04).opacity(0.97))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .strokeBorder(AppTheme.accent.opacity(0.35), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .strokeBorder(AppTheme.accent.opacity(0.42), lineWidth: 1.2)
                 )
                 .shadow(color: Color.black.opacity(0.7), radius: 16, x: 0, y: 6)
-                .shadow(color: AppTheme.accent.opacity(0.22), radius: 12, x: 0, y: 0)
+                .shadow(color: AppTheme.accent.opacity(0.28), radius: 14, x: 0, y: 0)
         )
         .padding(.horizontal, 12)
         .padding(.bottom, 2)
@@ -641,12 +463,14 @@ struct PatchProjectsView: View {
     }
 }
 
-// MARK: - Unified patch row (online or local)
+// MARK: - Unified feature row (remote or local)
 
 private struct PanelPatch: Identifiable {
     let id: String
     let name: String
     let subtitle: String
+    let icon: String
+    let section: String
     let remotePatch: RemotePatch?
     let localItem: PatchLibraryItem?
 }
@@ -680,13 +504,28 @@ private struct PanelPatchRow: View {
         return nil
     }
 
+    private var iconName: String {
+        let custom = patch.icon.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !custom.isEmpty { return custom }
+        switch patch.section.lowercased() {
+        case "aim": return "scope"
+        case "hologram": return "cube.transparent"
+        case "skin": return "tshirt.fill"
+        default: return "square.grid.2x2.fill"
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
+            AppRowIcon(systemName: iconName, symbolSize: 19, frameSize: 46)
+
             rowLabel
-            Spacer(minLength: 6)
+
+            Spacer(minLength: 4)
+
             actionButton
         }
-        .appCard(padding: 12)
+        .appCard(padding: 11)
         .onAppear(perform: refreshState)
         .onReceive(NotificationCenter.default.publisher(for: .patchActivationDidChange)) { _ in
             refreshState()
@@ -752,9 +591,8 @@ private struct PanelPatchRow: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             Text(statusText ?? patch.subtitle)
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .kerning(0.8)
-                .foregroundStyle(AppTheme.accent)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -779,23 +617,17 @@ private struct PanelPatchRow: View {
         HStack(spacing: 6) {
             Text(isOn ? "ON" : "OFF")
                 .font(.system(size: 11, weight: .heavy, design: .rounded))
-                .kerning(0.6)
-                .foregroundStyle(isOn ? AppTheme.accent : Color.white.opacity(0.5))
+                .kerning(0.4)
+                .foregroundStyle(isOn ? AppTheme.accent : Color.white.opacity(0.55))
                 .frame(width: 26, alignment: .trailing)
 
             Toggle("", isOn: toggleBinding)
                 .labelsHidden()
-                .toggleStyle(SwitchToggleStyle(tint: AppTheme.accent))
+                .toggleStyle(MercySwitchStyle())
                 .disabled(isWorking)
                 .accessibilityLabel(Text(isOn
-                    ? "Patch is ON — turn off to restore original files"
-                    : "Patch is OFF — turn on to apply"))
-
-            if isWorking {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(AppTheme.accent)
-            }
+                    ? "\(patch.name) is ON — turn off to restore original files"
+                    : "\(patch.name) is OFF — turn on to apply"))
         }
     }
 
@@ -969,6 +801,40 @@ private struct PanelPatchRow: View {
             return error.localizationArgument
         }
         return nil
+    }
+}
+
+/// Reference-style switch: red pill track when ON, dark track with grey knob when OFF.
+struct MercySwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(
+                        configuration.isOn
+                            ? AnyShapeStyle(AppTheme.pillGradient)
+                            : AnyShapeStyle(Color(red: 0.11, green: 0.08, blue: 0.08))
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            configuration.isOn ? Color(red: 1.0, green: 0.55, blue: 0.5).opacity(0.9) : AppTheme.accent.opacity(0.45),
+                            lineWidth: 1.2
+                        )
+                    )
+                    .frame(width: 56, height: 30)
+                    .shadow(color: AppTheme.accent.opacity(configuration.isOn ? 0.55 : 0.15), radius: 7)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 22, height: 22)
+                    .padding(.horizontal, 4)
+                    .shadow(color: Color.black.opacity(0.35), radius: 2, x: 0, y: 1)
+            }
+            .animation(.easeInOut(duration: 0.16), value: configuration.isOn)
+        }
+        .buttonStyle(.plain)
     }
 }
 
