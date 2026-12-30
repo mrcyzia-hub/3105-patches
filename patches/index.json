@@ -12,17 +12,6 @@
       "createdAt": "2026-12-30T13:19:49.376Z"
     },
     {
-      "id": "c54c2957-2fe1-40a2-8043-1fcefd8a3986",
-      "name": "AIM BODY",
-      "subtitle": "100% SAFE",
-      "section": "FF NORMAL",
-      "category": "aim",
-      "fileName": "AIM-BODY-OB56.3105",
-      "size": 47785,
-      "updatedAt": "2026-12-30T13:20:35.241Z",
-      "createdAt": "2026-12-30T13:20:35.241Z"
-    },
-    {
       "id": "0de0b1da-04e9-4625-a122-df6df0b105d1",
       "name": "CHEST",
       "subtitle": "100% SAFE",
@@ -34,5 +23,5 @@
       "createdAt": "2026-12-30T13:21:24.494Z"
     }
   ],
-  "updatedAt": "2026-12-30T13:41:38.142Z"
+  "updatedAt": "2026-12-30T14:06:08.871Z"
 }
