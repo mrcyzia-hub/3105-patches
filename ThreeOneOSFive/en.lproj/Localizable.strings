@@ -115,6 +115,12 @@
 "patch.title" = "Patches";
 "patch.library_title" = "Patch Library";
 "patch.library_subtitle" = "%lld patches ready to apply";
+"patch.toggle.on_title" = "Patch is ON";
+"patch.toggle.off_title" = "Patch is OFF";
+"patch.toggle.on_detail" = "Imported files are applied. Turn OFF to restore the original files.";
+"patch.toggle.off_detail" = "Not applied yet. Turn ON to apply this patch automatically.";
+"patch.toggle.working_detail" = "Working…";
+"patch.toggle.footer" = "ON applies the imported patch. OFF restores the original files.";
 "patch.add" = "Add patch project";
 "patch.new" = "New Patch";
 "patch.import" = "Import .3105";
