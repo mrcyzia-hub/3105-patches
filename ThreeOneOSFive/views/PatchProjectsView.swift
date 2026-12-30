@@ -910,13 +910,13 @@ private struct PatchProjectDetailView: View {
     }
 
     private func prepareRestore() {
-        guard let receipt else { return }
+        guard let activeReceipt = receipt else { return }
         isWorking = true
         Task.detached(priority: .userInitiated) {
             do {
-                let inspection = try DevicePatchService.inspectRestore(receipt: receipt)
+                let inspection = try DevicePatchService.inspectRestore(receipt: activeReceipt)
                 if inspection.changedTargets.isEmpty {
-                    try DevicePatchService.restore(receipt: receipt)
+                    try DevicePatchService.restore(receipt: activeReceipt)
                     await MainActor.run {
                         receipt = DevicePatchService.latestReceipt(projectID: projectID)
                         isWorking = false
@@ -954,12 +954,12 @@ private struct PatchProjectDetailView: View {
     }
 
     private func restore(allowChangedTargets: Bool) {
-        guard let receipt else { return }
+        guard let activeReceipt = receipt else { return }
         isWorking = true
         Task.detached(priority: .userInitiated) {
             do {
                 try DevicePatchService.restore(
-                    receipt: receipt,
+                    receipt: activeReceipt,
                     allowChangedTargets: allowChangedTargets
                 )
                 await MainActor.run {
