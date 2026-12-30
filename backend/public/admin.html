@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MRCY External — Admin Dashboard</title>
+<style>
+  :root { --red:#ff2b2b; --red2:#ff6a45; --bg:#080203; --card:#160708; --line:rgba(255,70,70,.32); --muted:#b9a3a3; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:'Segoe UI',system-ui,Arial,sans-serif; color:#fff; min-height:100vh;
+    background: radial-gradient(700px 380px at 15% -5%, rgba(255,45,45,.35), transparent 70%),
+                radial-gradient(700px 460px at 100% 25%, rgba(255,35,35,.20), transparent 70%), #080203; }
+  header { padding:24px 20px 8px; text-align:center; }
+  h1 { margin:0; font-size:28px; letter-spacing:2px; font-weight:900;
+    background:linear-gradient(180deg,#fff,#ffb3b3 55%,#ff2b2b); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  header p { margin:6px 0 0; color:var(--red); font-weight:800; letter-spacing:4px; font-size:11px; }
+  main { max-width:1080px; margin:0 auto; padding:14px 16px 60px; }
+  .card { background:linear-gradient(180deg, rgba(30,9,10,.94), rgba(14,4,5,.96)); border:1px solid var(--line);
+    border-radius:18px; padding:18px; box-shadow:0 14px 32px rgba(0,0,0,.5); margin-bottom:16px; }
+  h2 { margin:0 0 12px; font-size:15px; letter-spacing:1.2px; text-transform:uppercase; color:#ffd7d7; display:flex; align-items:center; gap:8px; }
+  h2 .dot { width:8px; height:8px; border-radius:50%; background:var(--red); box-shadow:0 0 10px var(--red); }
+  label { display:block; font-size:11px; font-weight:800; color:#ffc9c9; margin:10px 0 5px; letter-spacing:.7px; text-transform:uppercase; }
+  input, select { width:100%; padding:10px 12px; border-radius:11px; border:1px solid var(--line); background:#0d0405; color:#fff; font-size:14px; outline:none; }
+  input:focus, select:focus { border-color:var(--red); box-shadow:0 0 0 3px rgba(255,45,45,.16); }
+  button { cursor:pointer; border:none; border-radius:11px; padding:10px 15px; font-weight:800; font-size:13px; letter-spacing:.3px; color:#fff;
+    background:linear-gradient(135deg,#ff2b2b,#a3080f); box-shadow:0 6px 16px rgba(255,40,40,.25); }
+  button:hover { filter:brightness(1.08); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  button.ghost { background:transparent; border:1px solid var(--line); box-shadow:none; color:#ffd0d0; }
+  button.small { padding:6px 10px; font-size:11.5px; border-radius:9px; }
+  button.danger { background:linear-gradient(135deg,#7a0b0b,#360304); }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  .row > div { flex:1; min-width:130px; }
+  .status { margin-top:10px; font-size:13px; min-height:18px; color:var(--muted); word-break:break-word; }
+  .status.ok { color:#7dff9b; } .status.err { color:#ff8a8a; }
+  .tabs { display:flex; gap:8px; margin-bottom:14px; }
+  .tabs button { flex:1; }
+  .tabs button:not(.active) { background:transparent; border:1px solid var(--line); box-shadow:none; color:#ffc9c9; }
+  .list { display:flex; flex-direction:column; gap:8px; }
+  .item { display:flex; gap:10px; align-items:center; padding:10px 12px; border-radius:13px; background:#0f0506; border:1px solid rgba(255,70,70,.22); flex-wrap:wrap; }
+  .item .main { flex:1; min-width:180px; }
+  .item .name { font-weight:800; font-size:14px; letter-spacing:.3px; }
+  .item .meta { font-size:11.5px; color:var(--muted); margin-top:3px; word-break:break-all; }
+  .badge { display:inline-block; font-size:10px; font-weight:900; letter-spacing:.8px; padding:3px 8px; border-radius:999px; margin-right:5px;
+    background:rgba(255,60,60,.15); border:1px solid rgba(255,80,80,.5); color:#ff9c9c; }
+  .badge.active { background:rgba(60,255,120,.12); border-color:rgba(80,255,140,.45); color:#8bffb0; }
+  .badge.disabled { background:rgba(150,150,150,.12); border-color:rgba(180,180,180,.35); color:#c9c9c9; }
+  .badge.expired { background:rgba(255,140,40,.14); border-color:rgba(255,150,60,.45); color:#ffbd7a; }
+  .badge.unused { background:rgba(255,220,80,.10); border-color:rgba(255,220,80,.4); color:#ffe58a; }
+  .empty { padding:22px; text-align:center; color:var(--muted); font-size:13px; border:1px dashed rgba(255,80,80,.3); border-radius:14px; }
+  code { background:#240c0e; padding:1px 6px; border-radius:5px; color:#ffd0d0; font-size:12px; }
+  .hint { font-size:12px; color:var(--muted); line-height:1.5; margin-top:8px; }
+  .hidden { display:none !important; }
+  .switch { position:relative; width:46px; height:26px; border-radius:99px; background:#2a0d0f; border:1px solid var(--line); cursor:pointer; flex:0 0 auto; }
+  .switch.on { background:linear-gradient(135deg,#ff2b2b,#a3080f); }
+  .switch i { position:absolute; top:2px; left:2px; width:20px; height:20px; border-radius:50%; background:#fff; transition:.15s left; }
+  .switch.on i { left:22px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MRCY EXTERNAL</h1>
+  <p>ADMIN DASHBOARD • LICENSES • CONTENT</p>
+</header>
+<main>
+  <div class="card" id="loginCard">
+    <h2><span class="dot"></span> Admin Login</h2>
+    <label for="password">Admin Password</label>
+    <input id="password" type="password" placeholder="Admin password" autocomplete="off">
+    <div class="row" style="margin-top:14px;">
+      <div style="flex:0 0 auto;"><button id="loginBtn">Login</button></div>
+    </div>
+    <div class="status" id="loginStatus"></div>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="tabs">
+      <button id="tabKeys" class="active">License Keys</button>
+      <button id="tabContent">Content Manager</button>
+      <button id="logoutBtn" style="flex:0 0 110px;" class="ghost">Logout</button>
+    </div>
+
+    <!-- KEYS -->
+    <section id="keysPanel">
+      <div class="card">
+        <h2><span class="dot"></span> Generate License Keys</h2>
+        <div class="row">
+          <div><label for="keyCount">How many keys</label><input id="keyCount" type="number" min="1" max="100" value="1"></div>
+          <div><label for="keyDays">Duration (days)</label><input id="keyDays" type="number" min="1" max="3650" value="30"></div>
+          <div><label for="keyNote">Note (optional)</label><input id="keyNote" placeholder="e.g. Reseller / VIP"></div>
+          <div style="flex:0 0 auto;"><button id="genBtn">Generate</button></div>
+        </div>
+        <div class="status" id="genStatus"></div>
+        <label style="margin-top:12px;">New Keys (tap to copy)</label>
+        <div class="list" id="newKeys"></div>
+      </div>
+      <div class="card">
+        <h2><span class="dot"></span> All Keys <span id="keyCountPill" style="margin-left:auto;font-size:11px;color:var(--muted);"></span></h2>
+        <div class="list" id="keysList"></div>
+        <div class="status" id="keysStatus"></div>
+      </div>
+    </section>
+
+    <!-- CONTENT -->
+    <section id="contentPanel" class="hidden">
+      <div class="card">
+        <h2><span class="dot"></span> Add / Edit Feature</h2>
+        <div class="row">
+          <div><label for="fGame">Game</label>
+            <select id="fGame"><option value="normal">Free Fire Normal</option><option value="max">Free Fire MAX</option></select></div>
+          <div><label for="fSection">Section (tab)</label>
+            <select id="fSection"><option value="aim">Aimbot</option><option value="hologram">Hologram</option><option value="skin">Mode Skin</option></select></div>
+          <div><label for="fName">Feature Name</label><input id="fName" placeholder="e.g. AIM DRAG"></div>
+        </div>
+        <div class="row">
+          <div><label for="fSubtitle">Subtitle</label><input id="fSubtitle" placeholder="e.g. Smooth Drag Headshot"></div>
+          <div><label for="fIcon">Icon (SF Symbol, optional)</label><input id="fIcon" placeholder="e.g. scope, flame.fill"></div>
+          <div><label for="fFile">Patch / Feature File (.3105)</label><input id="fFile" type="file" accept=".3105"></div>
+        </div>
+        <div class="row" style="margin-top:12px;">
+          <div style="flex:0 0 auto;"><button id="saveFeatureBtn">Add Feature</button></div>
+          <div style="flex:0 0 auto;"><button id="cancelEditBtn" class="ghost hidden">Cancel Edit</button></div>
+          <div style="flex:0 0 auto;"><label style="display:flex;align-items:center;gap:8px;margin:0 0 0 6px;text-transform:none;letter-spacing:0;"><input id="fEnabled" type="checkbox" checked style="width:auto;"> Visible in app</label></div>
+        </div>
+        <div class="status" id="featureStatus"></div>
+        <div class="hint">Features are stored per game and per section. Disabled features and removed features disappear from the app automatically on its next refresh (live refresh every 20s + pull to refresh).</div>
+      </div>
+      <div class="card">
+        <h2><span class="dot"></span> Live Content</h2>
+        <div class="row" style="margin-bottom:12px;">
+          <div><label for="listGame">Game</label>
+            <select id="listGame"><option value="normal">Free Fire Normal</option><option value="max">Free Fire MAX</option></select></div>
+          <div><label for="listSection">Section</label>
+            <select id="listSection"><option value="aim">Aimbot</option><option value="hologram">Hologram</option><option value="skin">Mode Skin</option></select></div>
+        </div>
+        <div class="list" id="featuresList"></div>
+        <div class="status" id="contentStatus"></div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let token = sessionStorage.getItem('mrcy.backend.token') || '';
+let editingId = null;
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
+    body: body ? JSON.stringify(body) : undefined
+  });
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+  return data;
+}
+function setStatus(el, text, ok) { el.textContent = text || ''; el.className = 'status' + (text ? (ok ? ' ok' : ' err') : ''); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function toBase64(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer); let bin = ''; const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(bin);
+}
+
+// ---------- login ----------
+async function login() {
+  setStatus($('loginStatus'), 'Checking…', true);
+  try {
+    const r = await api('POST', '/api/admin/login', { password: $('password').value });
+    token = r.token; sessionStorage.setItem('mrcy.backend.token', token);
+    $('loginCard').classList.add('hidden'); $('app').classList.remove('hidden');
+    await Promise.all([loadKeys(), loadContent()]);
+  } catch (e) { setStatus($('loginStatus'), e.message, false); }
+}
+function logout() { token = ''; sessionStorage.removeItem('mrcy.backend.token'); $('app').classList.add('hidden'); $('loginCard').classList.remove('hidden'); setStatus($('loginStatus'), '', true); }
+
+// ---------- keys ----------
+async function loadKeys() {
+  try {
+    const r = await api('GET', '/api/admin/keys');
+    const list = $('keysList'); list.innerHTML = '';
+    $('keyCountPill').textContent = r.keys.length + ' keys';
+    if (!r.keys.length) { list.innerHTML = '<div class="empty">No keys yet. Generate your first license keys above.</div>'; return; }
+    r.keys.forEach((k) => {
+      const item = document.createElement('div'); item.className = 'item';
+      const main = document.createElement('div'); main.className = 'main';
+      main.innerHTML = `<div class="name">${esc(k.key)}</div>
+        <div class="meta"><span class="badge ${esc(k.status)}">${esc(k.status.toUpperCase())}</span>
+        ${k.durationDays} days • created ${esc((k.createdAt || '').slice(0, 10))}${k.expiresAt ? ' • expires ' + esc(k.expiresAt.slice(0, 10)) : ''}${k.deviceId ? ' • device ' + esc(k.deviceId.slice(0, 8)) + '…' : ''}${k.note ? ' • ' + esc(k.note) : ''}</div>`;
+      const actions = document.createElement('div'); actions.className = 'row'; actions.style.gap = '6px'; actions.style.flexWrap = 'nowrap';
+      const mk = (label, cls, fn) => { const b = document.createElement('button'); b.className = 'small ' + cls; b.textContent = label; b.onclick = fn; return b; };
+      actions.appendChild(mk(k.status === 'disabled' ? 'Enable' : 'Disable', 'ghost', async () => { try { await api('POST', '/api/admin/keys/' + encodeURIComponent(k.key) + '/' + (k.status === 'disabled' ? 'enable' : 'disable')); await loadKeys(); } catch (e) { setStatus($('keysStatus'), e.message, false); } }));
+      actions.appendChild(mk('Reset', 'ghost', async () => { if (!confirm('Reset activation for ' + k.key + '? Device binding and expiry will be cleared.')) return; try { await api('POST', '/api/admin/keys/' + encodeURIComponent(k.key) + '/reset'); await loadKeys(); } catch (e) { setStatus($('keysStatus'), e.message, false); } }));
+      actions.appendChild(mk('Delete', 'danger', async () => { if (!confirm('Delete key ' + k.key + '?')) return; try { await api('DELETE', '/api/admin/keys/' + encodeURIComponent(k.key)); await loadKeys(); } catch (e) { setStatus($('keysStatus'), e.message, false); } }));
+      item.appendChild(main); item.appendChild(actions); list.appendChild(item);
+    });
+  } catch (e) { setStatus($('keysStatus'), e.message, false); }
+}
+async function generateKeys() {
+  $('genBtn').disabled = true; setStatus($('genStatus'), 'Generating…', true);
+  try {
+    const r = await api('POST', '/api/admin/keys', {
+      count: parseInt($('keyCount').value || '1', 10),
+      durationDays: parseInt($('keyDays').value || '30', 10),
+      note: $('keyNote').value
+    });
+    const box = $('newKeys'); box.innerHTML = '';
+    r.keys.forEach((k) => {
+      const b = document.createElement('button'); b.className = 'ghost'; b.style.textAlign = 'left'; b.textContent = k.key + '  •  ' + k.durationDays + ' days';
+      b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(k.key); setStatus($('genStatus'), 'Copied ' + k.key, true); };
+      box.appendChild(b);
+    });
+    setStatus($('genStatus'), r.keys.length + ' key(s) generated. Tap a key to copy.', true);
+    await loadKeys();
+  } catch (e) { setStatus($('genStatus'), e.message, false); }
+  $('genBtn').disabled = false;
+}
+
+// ---------- content ----------
+let contentCache = null;
+async function loadContent() {
+  try {
+    const r = await api('GET', '/api/admin/content');
+    contentCache = r.games; renderFeatures();
+  } catch (e) { setStatus($('contentStatus'), e.message, false); }
+}
+function renderFeatures() {
+  const list = $('featuresList'); list.innerHTML = '';
+  if (!contentCache) return;
+  const g = $('listGame').value, s = $('listSection').value;
+  const arr = (contentCache[g] && contentCache[g].sections[s]) || [];
+  if (!arr.length) { list.innerHTML = '<div class="empty">No features in this section yet. Add one above.</div>'; return; }
+  arr.forEach((f) => {
+    const item = document.createElement('div'); item.className = 'item';
+    const sw = document.createElement('div'); sw.className = 'switch' + (f.enabled ? ' on' : ''); sw.innerHTML = '<i></i>';
+    sw.title = 'Visible in app';
+    sw.onclick = async () => { try { await api('PUT', '/api/admin/content/feature/' + encodeURIComponent(f.id), { enabled: !f.enabled }); await loadContent(); } catch (e) { setStatus($('contentStatus'), e.message, false); } };
+    const main = document.createElement('div'); main.className = 'main';
+    main.innerHTML = `<div class="name">${esc(f.name)}</div><div class="meta">${esc(f.subtitle || '')} • ${esc(f.fileName)} • ${(f.size / 1024).toFixed(1)} KB • ${f.enabled ? 'VISIBLE' : 'HIDDEN'}</div>`;
+    const actions = document.createElement('div'); actions.className = 'row'; actions.style.gap = '6px'; actions.style.flexWrap = 'nowrap';
+    const edit = document.createElement('button'); edit.className = 'small ghost'; edit.textContent = 'Edit'; edit.onclick = () => startEdit(g, s, f);
+    const del = document.createElement('button'); del.className = 'small danger'; del.textContent = 'Delete';
+    del.onclick = async () => { if (!confirm('Delete feature "' + f.name + '"?')) return; try { await api('DELETE', '/api/admin/content/feature/' + encodeURIComponent(f.id)); await loadContent(); setStatus($('contentStatus'), 'Deleted.', true); } catch (e) { setStatus($('contentStatus'), e.message, false); } };
+    actions.appendChild(edit); actions.appendChild(del);
+    item.appendChild(sw); item.appendChild(main); item.appendChild(actions); list.appendChild(item);
+  });
+}
+function resetFeatureForm() {
+  editingId = null; $('fName').value = ''; $('fSubtitle').value = ''; $('fIcon').value = ''; $('fFile').value = ''; $('fEnabled').checked = true;
+  $('saveFeatureBtn').textContent = 'Add Feature'; $('cancelEditBtn').classList.add('hidden');
+}
+function startEdit(game, section, f) {
+  editingId = f.id; $('fGame').value = game; $('fSection').value = section;
+  $('fName').value = f.name; $('fSubtitle').value = f.subtitle || ''; $('fIcon').value = f.icon || ''; $('fFile').value = ''; $('fEnabled').checked = f.enabled !== false;
+  $('saveFeatureBtn').textContent = 'Save Changes'; $('cancelEditBtn').classList.remove('hidden');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  setStatus($('featureStatus'), 'Editing "' + f.name + '" — choose a new file only if you want to replace it.', true);
+}
+async function saveFeature() {
+  const name = $('fName').value.trim();
+  if (!name) { setStatus($('featureStatus'), 'Feature name is required.', false); return; }
+  const fileInput = $('fFile'); const file = fileInput.files && fileInput.files[0];
+  const base = { name, subtitle: $('fSubtitle').value.trim(), icon: $('fIcon').value.trim(), enabled: $('fEnabled').checked };
+  if (file) {
+    if (!/\.3105$/i.test(file.name)) { setStatus($('featureStatus'), 'File must be a .3105 package.', false); return; }
+    base.fileName = file.name; base.fileBase64 = toBase64(await file.arrayBuffer());
+  }
+  $('saveFeatureBtn').disabled = true; setStatus($('featureStatus'), 'Saving…', true);
+  try {
+    if (editingId) {
+      await api('PUT', '/api/admin/content/feature/' + encodeURIComponent(editingId), base);
+      setStatus($('featureStatus'), 'Feature updated. App syncs automatically.', true);
+    } else {
+      if (!file) { setStatus($('featureStatus'), 'Please choose a .3105 file for the new feature.', false); $('saveFeatureBtn').disabled = false; return; }
+      base.game = $('fGame').value; base.section = $('fSection').value;
+      await api('POST', '/api/admin/content/feature', base);
+      setStatus($('featureStatus'), 'Feature added. App syncs automatically.', true);
+    }
+    resetFeatureForm();
+    $('listGame').value = $('fGame').value; $('listSection').value = $('fSection').value;
+    await loadContent();
+  } catch (e) { setStatus($('featureStatus'), e.message, false); }
+  $('saveFeatureBtn').disabled = false;
+}
+
+function showPanel(which) {
+  $('keysPanel').classList.toggle('hidden', which !== 'keys');
+  $('contentPanel').classList.toggle('hidden', which !== 'content');
+  $('tabKeys').classList.toggle('active', which === 'keys');
+  $('tabContent').classList.toggle('active', which === 'content');
+  if (which === 'content') loadContent();
+}
+
+$('loginBtn').onclick = login;
+$('password').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+$('logoutBtn').onclick = logout;
+$('tabKeys').onclick = () => showPanel('keys');
+$('tabContent').onclick = () => showPanel('content');
+$('genBtn').onclick = generateKeys;
+$('saveFeatureBtn').onclick = saveFeature;
+$('cancelEditBtn').onclick = resetFeatureForm;
+$('listGame').onchange = renderFeatures;
+$('listSection').onchange = renderFeatures;
+
+(async function init() {
+  if (token) {
+    try { await api('GET', '/api/admin/keys'); $('loginCard').classList.add('hidden'); $('app').classList.remove('hidden'); await Promise.all([loadKeys(), loadContent()]); }
+    catch (e) { token = ''; sessionStorage.removeItem('mrcy.backend.token'); }
+  }
+})();
+</script>
+</body>
+</html>
