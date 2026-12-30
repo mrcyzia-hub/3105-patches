@@ -4,7 +4,9 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
-    <key>CFBundleDisplayName</key>
+    <key>MercyBackendURL</key>
+	<string></string>
+	<key>CFBundleDisplayName</key>
     <string>MRCY External</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
