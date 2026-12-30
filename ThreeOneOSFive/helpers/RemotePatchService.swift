@@ -1,60 +1,47 @@
 import Foundation
 import Combine
 
-/// A patch published from the Admin Dashboard into `patches/index.json`.
+/// A feature published from the MRCY Admin Dashboard backend.
 struct RemotePatch: Codable, Identifiable, Equatable {
     let id: String
     let name: String
     let subtitle: String?
+    let icon: String?
     let category: String
     /// "normal" (Free Fire Normal) or "max" (Free Fire MAX).
     let game: String?
-    let section: String?
     let fileName: String
     let updatedAt: String?
 
-    /// Effective game bucket. Uses the explicit `game` field when present and
-    /// falls back to the legacy `section` value ("FF NORMAL" / "FF MAX").
     var gameKey: String {
         let raw = (game ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !raw.isEmpty {
-            return (raw.contains("max") || raw.contains("pubg")) ? "max" : "normal"
-        }
-        let legacy = (section ?? "").lowercased()
-        return (legacy.contains("max") || legacy.contains("pubg")) ? "max" : "normal"
-    }
-
-    var displaySection: String {
-        let value = (section ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? "FF NORMAL" : value.uppercased()
+        return (raw.contains("max") || raw.contains("pubg")) ? "max" : "normal"
     }
 
     var displaySubtitle: String {
         let value = (subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? "SAFE" : value.uppercased()
+        return value.isEmpty ? "SAFE" : value
     }
 }
 
-private struct RemotePatchIndex: Codable {
-    let patches: [RemotePatch]
+private struct RemoteContentResponse: Codable {
+    struct GameContent: Codable {
+        let title: String?
+        let sections: [String: [RemotePatch]]
+    }
+    let games: [String: GameContent]
 }
 
-/// Loads the patch catalog maintained from the Admin Dashboard and installs
-/// downloaded `.3105` packages into the local library.
+/// Loads the remote content managed from the Admin Dashboard backend and
+/// installs downloaded `.3105` packages into the local library.
 final class RemotePatchService: ObservableObject {
     static let shared = RemotePatchService()
-
-    static let repoOwner = "mrcyzia-hub"
-    static let repoName = "3105-patches"
-    static let branch = "main"
-    static let baseURL = URL(
-        string: "https://raw.githubusercontent.com/\(repoOwner)/\(repoName)/\(branch)/patches/"
-    )!
 
     @Published private(set) var patches: [RemotePatch] = []
     @Published private(set) var isLoading = false
     @Published private(set) var lastError: String?
 
+    private var activeBaseURL: URL?
     private let mapKey = "mrcy.remotePatchPackageMap"
 
     private init() {}
@@ -65,16 +52,36 @@ final class RemotePatchService: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            var request = URLRequest(url: Self.baseURL.appendingPathComponent("index.json"))
+            let base = await BackendConfig.resolveBaseURL()
+            let url = base.appendingPathComponent("api/v1/content")
+            var request = URLRequest(url: url)
             request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            request.timeoutInterval = 30
+            request.timeoutInterval = 20
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw URLError(.badServerResponse)
             }
-            let index = try JSONDecoder().decode(RemotePatchIndex.self, from: data)
-            patches = index.patches
+            let decoded = try JSONDecoder().decode(RemoteContentResponse.self, from: data)
+            var flat: [RemotePatch] = []
+            for (gameKey, game) in decoded.games {
+                for (sectionKey, list) in game.sections {
+                    for item in list {
+                        flat.append(RemotePatch(
+                            id: item.id,
+                            name: item.name,
+                            subtitle: item.subtitle,
+                            icon: item.icon,
+                            category: sectionKey,
+                            game: gameKey,
+                            fileName: item.fileName,
+                            updatedAt: item.updatedAt
+                        ))
+                    }
+                }
+            }
+            activeBaseURL = base
+            patches = flat
             lastError = nil
         } catch {
             lastError = error.localizedDescription
@@ -82,9 +89,8 @@ final class RemotePatchService: ObservableObject {
     }
 
     func downloadURL(for patch: RemotePatch) -> URL {
-        Self.baseURL
-            .appendingPathComponent("files")
-            .appendingPathComponent(patch.fileName)
+        let base = activeBaseURL ?? BackendConfig.localDefault
+        return base.appendingPathComponent("files").appendingPathComponent(patch.fileName)
     }
 
     // MARK: - Remote → local mapping
@@ -111,8 +117,8 @@ final class RemotePatchService: ObservableObject {
         return items.first(where: { $0.id == projectID })
     }
 
-    /// Downloads the package from the dashboard repository when needed, installs
-    /// it into the local patch library and returns the local item.
+    /// Downloads the package from the backend when needed, installs it into the
+    /// local patch library and returns the local item.
     @MainActor
     func ensureInstalled(_ patch: RemotePatch, store: PatchProjectStore) async throws -> PatchLibraryItem {
         if let existing = installedItem(for: patch, in: store.items) {
