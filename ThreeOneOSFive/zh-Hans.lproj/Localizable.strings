@@ -115,6 +115,12 @@
 "patch.title" = "补丁";
 "patch.library_title" = "补丁库";
 "patch.library_subtitle" = "%lld 个补丁可供应用";
+"patch.toggle.on_title" = "补丁已开启";
+"patch.toggle.off_title" = "补丁已关闭";
+"patch.toggle.on_detail" = "已应用导入的文件。关闭即可恢复原始文件。";
+"patch.toggle.off_detail" = "尚未应用。开启即可自动应用此补丁。";
+"patch.toggle.working_detail" = "处理中…";
+"patch.toggle.footer" = "开启会应用导入的补丁，关闭会恢复原始文件。";
 "patch.add" = "添加补丁项目";
 "patch.new" = "新建补丁";
 "patch.import" = "导入 .3105";
