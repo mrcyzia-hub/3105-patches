@@ -1,30 +1,30 @@
 import SwiftUI
 
-// MARK: - Aurora theme
+// MARK: - MRCY External theme (black + neon purple)
 
 enum AppTheme {
-    /// Primary brand color — electric indigo.
+    /// Primary brand color — neon purple.
     static let accent = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.55, green: 0.47, blue: 1.00, alpha: 1.00)
-                : UIColor(red: 0.35, green: 0.27, blue: 0.86, alpha: 1.00)
+                ? UIColor(red: 0.72, green: 0.36, blue: 1.00, alpha: 1.00)
+                : UIColor(red: 0.52, green: 0.18, blue: 0.86, alpha: 1.00)
         }
     )
-    /// Secondary brand color — aurora cyan.
+    /// Secondary brand color — electric magenta.
     static let accentSecondary = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.24, green: 0.84, blue: 0.93, alpha: 1.00)
-                : UIColor(red: 0.05, green: 0.56, blue: 0.68, alpha: 1.00)
+                ? UIColor(red: 0.92, green: 0.42, blue: 1.00, alpha: 1.00)
+                : UIColor(red: 0.70, green: 0.22, blue: 0.88, alpha: 1.00)
         }
     )
-    /// Soft highlight used for icon wells and badges.
+    /// Soft purple wash for icon wells and badges.
     static let accentSoft = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.55, green: 0.47, blue: 1.00, alpha: 0.18)
-                : UIColor(red: 0.35, green: 0.27, blue: 0.86, alpha: 0.12)
+                ? UIColor(red: 0.72, green: 0.36, blue: 1.00, alpha: 0.20)
+                : UIColor(red: 0.52, green: 0.18, blue: 0.86, alpha: 0.12)
         }
     )
     static let pageBackground = Color(uiColor: .systemBackground)
@@ -42,82 +42,117 @@ enum AppTheme {
     static let contentCardInset: CGFloat = 16
     static let contentCardPadding: CGFloat = 16
 
-    /// Full-screen aurora gradient.
+    /// Deep black-to-violet screen gradient.
     static let backgroundGradient = LinearGradient(
         colors: [
-            Color(uiColor: UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.05, green: 0.05, blue: 0.11, alpha: 1.00)
-                    : UIColor(red: 0.95, green: 0.94, blue: 1.00, alpha: 1.00)
-            }),
-            Color(uiColor: UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.07, green: 0.07, blue: 0.16, alpha: 1.00)
-                    : UIColor(red: 0.90, green: 0.95, blue: 1.00, alpha: 1.00)
-            }),
-            Color(uiColor: UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.03, green: 0.04, blue: 0.09, alpha: 1.00)
-                    : UIColor(red: 0.97, green: 0.97, blue: 1.00, alpha: 1.00)
-            })
+            Color(red: 0.055, green: 0.020, blue: 0.095),
+            Color(red: 0.085, green: 0.025, blue: 0.155),
+            Color(red: 0.025, green: 0.010, blue: 0.045)
         ],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+        startPoint: .top,
+        endPoint: .bottom
     )
 
-    /// Translucent card surface.
+    /// Dark translucent purple card surface.
     static let cardFill = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.07)
-                : UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.86)
+                ? UIColor(red: 0.10, green: 0.055, blue: 0.17, alpha: 0.88)
+                : UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.90)
         }
     )
 
     static let cardStroke = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.10)
-                : UIColor(red: 0.20, green: 0.18, blue: 0.45, alpha: 0.10)
+                ? UIColor(red: 0.66, green: 0.34, blue: 1.00, alpha: 0.55)
+                : UIColor(red: 0.42, green: 0.16, blue: 0.72, alpha: 0.25)
         }
     )
 
+    /// Neon purple → magenta brand gradient.
     static let brandGradient = LinearGradient(
         colors: [accent, accentSecondary],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
+
+    /// Metallic silver gradient for the MRCY wordmark.
+    static let metalGradient = LinearGradient(
+        colors: [
+            Color(white: 0.98),
+            Color(white: 0.72),
+            Color(white: 0.95),
+            Color(white: 0.60)
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+    )
 }
 
 // MARK: - Background
 
-/// Aurora gradient backdrop with two soft color glows.
+/// Pitch-black backdrop with violet glows and diagonal lightning streaks.
 struct AppBackground: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         ZStack {
             AppTheme.backgroundGradient
             GeometryReader { proxy in
+                let w = proxy.size.width
+                let h = proxy.size.height
+
                 Circle()
-                    .fill(AppTheme.accent.opacity(colorScheme == .dark ? 0.28 : 0.18))
-                    .frame(width: proxy.size.width * 0.9)
+                    .fill(AppTheme.accent.opacity(0.34))
+                    .frame(width: w * 0.95)
                     .blur(radius: 90)
-                    .offset(x: -proxy.size.width * 0.35, y: -proxy.size.height * 0.28)
+                    .offset(x: -w * 0.28, y: -h * 0.30)
+
                 Circle()
-                    .fill(AppTheme.accentSecondary.opacity(colorScheme == .dark ? 0.18 : 0.14))
-                    .frame(width: proxy.size.width * 0.8)
+                    .fill(AppTheme.accentSecondary.opacity(0.22))
+                    .frame(width: w * 0.85)
                     .blur(radius: 100)
-                    .offset(x: proxy.size.width * 0.4, y: proxy.size.height * 0.45)
+                    .offset(x: w * 0.35, y: h * 0.42)
+
+                // Diagonal lightning streaks (top-left → center, top-right → center)
+                Group {
+                    streak(width: w * 1.25, height: 5, opacity: 0.55)
+                        .offset(x: -w * 0.18, y: -h * 0.30)
+                    streak(width: w * 0.9, height: 3, opacity: 0.40)
+                        .offset(x: w * 0.12, y: -h * 0.26)
+                    streak(width: w * 1.1, height: 4, opacity: 0.35)
+                        .offset(x: -w * 0.10, y: -h * 0.20)
+                    streak(width: w * 1.3, height: 5, opacity: 0.45)
+                        .offset(x: w * 0.22, y: h * 0.34)
+                    streak(width: w * 1.0, height: 3, opacity: 0.32)
+                        .offset(x: w * 0.05, y: h * 0.30)
+                }
+                .rotationEffect(.degrees(-28))
             }
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
     }
+
+    private func streak(width: CGFloat, height: CGFloat, opacity: Double) -> some View {
+        Capsule()
+            .fill(
+                LinearGradient(
+                    colors: [
+                        AppTheme.accent.opacity(0),
+                        AppTheme.accentSecondary.opacity(opacity),
+                        AppTheme.accent.opacity(0)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+            .frame(width: width, height: height)
+            .blur(radius: height * 0.8)
+    }
 }
 
 extension View {
-    /// Puts the app's aurora gradient behind this view.
+    /// Puts the MRCY backdrop behind this view.
     func appScreenBackground() -> some View {
         background(AppBackground())
     }
@@ -131,7 +166,18 @@ struct AppCardBorder: View {
             cornerRadius: AppTheme.contentCardCornerRadius,
             style: .continuous
         )
-        .strokeBorder(AppTheme.cardStroke, lineWidth: 0.8)
+        .strokeBorder(
+            LinearGradient(
+                colors: [
+                    AppTheme.accent.opacity(0.85),
+                    AppTheme.accent.opacity(0.20),
+                    AppTheme.accentSecondary.opacity(0.65)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            lineWidth: 1
+        )
         .accessibilityHidden(true)
     }
 }
@@ -150,11 +196,12 @@ struct AppCardModifier: ViewModifier {
                 .fill(AppTheme.cardFill)
             )
             .overlay(AppCardBorder())
+            .shadow(color: AppTheme.accent.opacity(0.22), radius: 12, x: 0, y: 4)
     }
 }
 
 extension View {
-    /// Wraps the content in a translucent aurora card.
+    /// Wraps the content in a neon-edged MRCY card.
     func appCard(padding: CGFloat = 14) -> some View {
         modifier(AppCardModifier(padding: padding))
     }
@@ -170,20 +217,39 @@ struct AppRowIcon: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: frameSize * 0.3, style: .continuous)
+            Circle()
                 .fill(
+                    RadialGradient(
+                        colors: [
+                            tint.opacity(0.35),
+                            Color(red: 0.09, green: 0.04, blue: 0.16)
+                        ],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: frameSize
+                    )
+                )
+            Circle()
+                .strokeBorder(
                     LinearGradient(
-                        colors: [tint.opacity(0.9), tint.opacity(0.55)],
+                        colors: [tint, tint.opacity(0.30), Color(red: 0.92, green: 0.42, blue: 1.0)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
-                    )
+                    ),
+                    lineWidth: max(1.5, frameSize * 0.055)
                 )
             Image(systemName: systemName)
                 .font(.system(size: symbolSize, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [Color(white: 1.0), tint],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
         }
         .frame(width: frameSize, height: frameSize)
-        .shadow(color: tint.opacity(0.35), radius: 6, x: 0, y: 3)
+        .shadow(color: tint.opacity(0.65), radius: 8, x: 0, y: 0)
         .accessibilityHidden(true)
     }
 }
@@ -198,12 +264,12 @@ struct AppSearchField: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(AppTheme.accent)
                 .accessibilityHidden(true)
 
             TextField(prompt, text: $text)
-                .font(.body)
+                .font(.subheadline.weight(.medium))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -220,16 +286,15 @@ struct AppSearchField: View {
                 .accessibilityLabel(clearLabel)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 40)
+        .padding(.horizontal, 13)
+        .frame(minHeight: 42)
         .background(
-            AppTheme.cardFill,
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            Capsule().fill(AppTheme.cardFill)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(AppTheme.cardStroke, lineWidth: 0.8)
+            Capsule().strokeBorder(AppTheme.cardStroke, lineWidth: 1)
         )
+        .shadow(color: AppTheme.accent.opacity(0.28), radius: 10, x: 0, y: 3)
         .padding(.horizontal, AppTheme.pageInset)
         .padding(.vertical, 8)
     }
@@ -249,16 +314,59 @@ struct AppLogo: View {
                     .resizable()
                     .scaledToFill()
             } else {
-                Image(systemName: "shippingbox.fill")
-                    .font(.system(size: size * 0.42, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(AppTheme.brandGradient)
+                ZStack {
+                    Circle().fill(Color(red: 0.08, green: 0.03, blue: 0.14))
+                    Image(systemName: "crown.fill")
+                        .font(.system(size: size * 0.46, weight: .bold))
+                        .foregroundStyle(AppTheme.brandGradient)
+                }
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
-        .shadow(color: AppTheme.accent.opacity(0.35), radius: 10, x: 0, y: 5)
+        .clipShape(Circle())
+        .overlay(
+            Circle().strokeBorder(AppTheme.brandGradient, lineWidth: max(1.5, size * 0.045))
+        )
+        .shadow(color: AppTheme.accent.opacity(0.75), radius: 10, x: 0, y: 0)
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - MRCY brand wordmark
+
+/// Crown + "MRCY EXTERNAL" + tagline lockup.
+struct MRCYWordmark: View {
+    var compact: Bool = false
+
+    var body: some View {
+        VStack(spacing: compact ? 2 : 4) {
+            Image(systemName: "crown.fill")
+                .font(.system(size: compact ? 22 : 32, weight: .black))
+                .foregroundStyle(AppTheme.brandGradient)
+                .shadow(color: AppTheme.accent.opacity(0.9), radius: 10, x: 0, y: 0)
+
+            Text("MRCY")
+                .font(.system(size: compact ? 34 : 46, weight: .black, design: .rounded))
+                .italic()
+                .kerning(2)
+                .foregroundStyle(AppTheme.metalGradient)
+                .shadow(color: AppTheme.accent.opacity(0.65), radius: 12, x: 0, y: 0)
+
+            Text("EXTERNAL")
+                .font(.system(size: compact ? 13 : 16, weight: .heavy, design: .rounded))
+                .kerning(compact ? 5 : 7)
+                .foregroundStyle(AppTheme.brandGradient)
+                .shadow(color: AppTheme.accent.opacity(0.75), radius: 8, x: 0, y: 0)
+
+            if !compact {
+                Text("PLAY SMOOTH • STAY SAFE")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .kerning(2.4)
+                    .foregroundStyle(.white.opacity(0.82))
+                    .padding(.top, 2)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("MRCY External")
     }
 }
