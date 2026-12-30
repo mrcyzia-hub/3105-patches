@@ -14,6 +14,11 @@ extension Notification.Name {
     static let patchActivationDidChange = Notification.Name("mrcy.patchActivationDidChange")
 }
 
+enum AppLinks {
+    /// Official MRCY WhatsApp channel.
+    static let whatsAppChannel = URL(string: "https://chat.whatsapp.com/IsV6DwhPkeJH40vC17XJV2?s=cl&p=i&iam=2")!
+}
+
 /// The only screen of the app: MRCY External branded patch library.
 struct PatchProjectsView: View {
     @Environment(\.appLanguage) private var language
@@ -248,35 +253,51 @@ struct PatchProjectsView: View {
     }
 
     private var brandBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "shield.lefthalf.filled")
-                .font(.title2)
-                .foregroundStyle(AppTheme.brandGradient)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text("MRCY")
-                        .foregroundStyle(.white)
-                    Text("Panel Store")
-                        .foregroundStyle(AppTheme.accent)
+        Link(destination: AppLinks.whatsAppChannel) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.green.opacity(0.16))
+                    Circle()
+                        .strokeBorder(Color.green.opacity(0.85), lineWidth: 1.5)
+                    Image(systemName: "bubble.left.and.bubble.right.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.green)
                 }
-                .font(.system(.subheadline, design: .rounded).weight(.black))
-                Text("Premium Quality • Trusted Panel")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
+                .frame(width: 44, height: 44)
+                .shadow(color: Color.green.opacity(0.5), radius: 8)
 
-            Spacer(minLength: 6)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text("MRCY")
+                            .foregroundStyle(.white)
+                        Text("Panel Store")
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                    .font(.system(.subheadline, design: .rounded).weight(.black))
+                    Text("Join our WhatsApp channel • Trusted Panel")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
 
-            VStack(spacing: 2) {
-                Image(systemName: "crown.fill")
-                    .foregroundStyle(AppTheme.brandGradient)
-                Text("Enjoy Gaming")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                Spacer(minLength: 6)
+
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.right")
+                    Text("Join")
+                }
+                .font(.system(.caption, design: .rounded).weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(AppTheme.brandGradient, in: Capsule())
+                .shadow(color: AppTheme.accent.opacity(0.6), radius: 6, x: 0, y: 2)
             }
+            .appCard(padding: 12)
         }
-        .appCard(padding: 12)
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("MRCY Panel Store — Join our WhatsApp channel"))
     }
 
     // MARK: - States
