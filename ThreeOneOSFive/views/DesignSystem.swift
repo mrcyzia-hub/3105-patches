@@ -285,6 +285,48 @@ struct AppSearchField: View {
 
 // MARK: - Logo
 
+/// Round MRCY emblem with a bold metallic "M".
+struct MRCYLogoMark: View {
+    var size: CGFloat = 44
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.42, green: 0.06, blue: 0.07),
+                            Color(red: 0.09, green: 0.02, blue: 0.02),
+                            Color(red: 0.03, green: 0.008, blue: 0.01)
+                        ],
+                        center: .topLeading,
+                        startRadius: 2,
+                        endRadius: size * 0.95
+                    )
+                )
+            Circle()
+                .strokeBorder(AppTheme.brandGradient, lineWidth: max(1.8, size * 0.06))
+            Text("M")
+                .font(.system(size: size * 0.6, weight: .black, design: .rounded))
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [
+                            Color.white,
+                            Color(white: 0.80),
+                            Color(red: 1.0, green: 0.52, blue: 0.52)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .shadow(color: AppTheme.accent.opacity(0.8), radius: size * 0.12)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: AppTheme.accent.opacity(0.6), radius: size * 0.2)
+        .accessibilityHidden(true)
+    }
+}
+
 struct AppLogo: View {
     var size: CGFloat = 44
 
