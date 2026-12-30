@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dual Purpose — Admin Dashboard</title>
+<style>
+  :root { --red:#ff3b3b; --red2:#ff7a45; --bg:#070203; --card:#16080a; --line:rgba(255,70,70,.35); --muted:#b9a3a3; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:'Segoe UI',system-ui,Arial,sans-serif; color:#fff; min-height:100vh;
+    background: radial-gradient(700px 400px at 15% -5%, rgba(255,50,50,.35), transparent 70%),
+                radial-gradient(700px 500px at 100% 20%, rgba(255,40,40,.22), transparent 70%), #070203; }
+  header { padding:26px 22px 10px; text-align:center; }
+  h1 { margin:0; font-size:30px; letter-spacing:2px; font-weight:900;
+    background:linear-gradient(180deg,#fff,#ff9c9c 60%,#ff3b3b); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  header p { margin:8px 0 0; color:var(--red); font-weight:700; letter-spacing:4px; font-size:12px; }
+  main { max-width:1100px; margin:0 auto; padding:14px 18px 60px; display:grid; gap:18px; grid-template-columns:1fr; }
+  @media(min-width:940px){ main { grid-template-columns: 420px 1fr; align-items:start; } }
+  .card { background:linear-gradient(180deg, rgba(30,10,12,.92), rgba(14,5,6,.95)); border:1px solid var(--line);
+    border-radius:20px; padding:18px; box-shadow:0 14px 34px rgba(0,0,0,.5), inset 0 0 24px rgba(255,40,40,.05); }
+  h2 { margin:0 0 14px; font-size:16px; letter-spacing:1.2px; text-transform:uppercase; color:#ffd7d7; display:flex; align-items:center; gap:8px; }
+  h2 .dot { width:8px; height:8px; border-radius:50%; background:var(--red); box-shadow:0 0 10px var(--red); }
+  label { display:block; font-size:12px; font-weight:700; color:#ffc9c9; margin:12px 0 6px; letter-spacing:.6px; text-transform:uppercase; }
+  input, select { width:100%; padding:11px 12px; border-radius:12px; border:1px solid var(--line); background:#0d0506; color:#fff; font-size:14px; outline:none; }
+  input:focus, select:focus { border-color:var(--red); box-shadow:0 0 0 3px rgba(255,60,60,.18); }
+  input[type=file] { padding:9px; }
+  .row { display:flex; gap:10px; }
+  .row > div { flex:1; }
+  button { cursor:pointer; border:none; border-radius:12px; padding:12px 16px; font-weight:800; font-size:14px; letter-spacing:.4px;
+    color:#fff; background:linear-gradient(135deg,#ff3b3b,#b30b12); box-shadow:0 8px 20px rgba(255,40,40,.28); transition:.15s transform; }
+  button:hover { transform:translateY(-1px); }
+  button:disabled { opacity:.55; cursor:not-allowed; transform:none; }
+  button.ghost { background:transparent; border:1px solid var(--line); box-shadow:none; color:#ffd0d0; }
+  button.danger { background:linear-gradient(135deg,#7a0b0b,#3b0303); }
+  button.small { padding:8px 12px; font-size:12px; border-radius:10px; }
+  .actions { display:flex; gap:10px; margin-top:16px; }
+  .status { margin-top:12px; font-size:13px; min-height:18px; color:var(--muted); word-break:break-word; }
+  .status.ok { color:#7dff9b; } .status.err { color:#ff8080; }
+  .hint { font-size:12px; color:var(--muted); line-height:1.5; margin:10px 0 0; }
+  .hint code { background:#240c0e; padding:1px 6px; border-radius:6px; color:#ffd0d0; }
+  .list { display:flex; flex-direction:column; gap:10px; }
+  .item { display:flex; gap:12px; align-items:center; padding:12px 14px; border-radius:16px; background:#0f0506; border:1px solid rgba(255,70,70,.22); }
+  .item .main { flex:1; min-width:0; }
+  .item .name { font-weight:800; font-size:15px; letter-spacing:.4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .item .meta { font-size:12px; color:var(--muted); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .badge { display:inline-block; font-size:10px; font-weight:900; letter-spacing:1px; padding:4px 9px; border-radius:999px;
+    background:rgba(255,60,60,.15); border:1px solid rgba(255,80,80,.5); color:#ff8f8f; margin-right:6px; }
+  .badge.aim { background:rgba(255,60,60,.2); } .badge.hologram { background:rgba(255,140,40,.16); color:#ffb37a; border-color:rgba(255,150,60,.5);} .badge.skin { background:rgba(255,60,160,.16); color:#ff9bd0; border-color:rgba(255,90,170,.5);}
+  .empty { padding:26px; text-align:center; color:var(--muted); font-size:14px; border:1px dashed rgba(255,80,80,.3); border-radius:16px; }
+  .item-actions { display:flex; gap:6px; flex-shrink:0; }
+  .topline { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; flex-wrap:wrap; }
+  .pill-count { font-size:12px; font-weight:800; padding:5px 12px; border-radius:999px; background:linear-gradient(135deg,#ff3b3b,#b30b12); }
+  .login-badge { font-size:12px; color:var(--muted); }
+  .login-badge b { color:#7dff9b; }
+  footer { text-align:center; color:var(--muted); font-size:12px; padding:0 0 26px; }
+  footer b { color:#ff8f8f; }
+</style>
+</head>
+<body>
+<header>
+  <h1>DUAL PURPOSE</h1>
+  <p>ADMIN DASHBOARD • MRCY EXTERNAL</p>
+</header>
+<main>
+  <!-- LEFT: login + editor -->
+  <section>
+    <div class="card" id="loginCard">
+      <h2><span class="dot"></span> GitHub Access</h2>
+      <label for="token">Personal Access Token</label>
+      <input id="token" type="password" placeholder="github_pat_... or ghp_..." autocomplete="off" spellcheck="false">
+      <p class="hint">Token needs <code>Contents: Read and write</code> on <code>mrcyzia-hub/3105-patches</code> (fine-grained), or classic token with <code>repo</code>. Token stays only in this browser tab (sessionStorage).</p>
+      <div class="actions">
+        <button id="connectBtn">Connect</button>
+        <button id="forgetBtn" class="ghost" style="display:none">Disconnect</button>
+      </div>
+      <div class="status" id="loginStatus"></div>
+    </div>
+
+    <div class="card" id="editorCard" style="display:none; margin-top:18px;">
+      <h2><span class="dot"></span> <span id="editorTitle">Add Patch</span></h2>
+      <label for="name">Patch Name</label>
+      <input id="name" placeholder="e.g. AIM DRAG" autocomplete="off">
+      <div class="row">
+        <div>
+          <label for="subtitle">Subtitle</label>
+          <input id="subtitle" placeholder="e.g. SAFE / FULL SAFE" autocomplete="off">
+        </div>
+        <div>
+          <label for="section">Section</label>
+          <input id="section" placeholder="FF NORMAL" value="FF NORMAL" autocomplete="off">
+        </div>
+      </div>
+      <label for="category">Category (tab in app)</label>
+      <select id="category">
+        <option value="aim">AIM</option>
+        <option value="hologram">HOLOGRAM</option>
+        <option value="skin">SKIN MOD</option>
+      </select>
+      <label for="file">.3105 Package File <span id="fileNote" style="text-transform:none; font-weight:600; color:var(--muted)"></span></label>
+      <input id="file" type="file" accept=".3105">
+      <div class="actions">
+        <button id="saveBtn">Save Patch</button>
+        <button id="cancelBtn" class="ghost" style="display:none">Cancel Edit</button>
+      </div>
+      <div class="status" id="editorStatus"></div>
+    </div>
+
+    <div class="card" id="infoCard" style="display:none; margin-top:18px;">
+      <h2><span class="dot"></span> How it works</h2>
+      <p class="hint">
+        Every save updates <code>patches/index.json</code> and uploads/removes the <code>.3105</code> file inside
+        <code>patches/files/</code> in the same repository.<br><br>
+        The MRCY External app reads <code>patches/index.json</code> on launch/pull-to-refresh. When you add, update or
+        remove a patch here, all users see it automatically the next time the app refreshes.<br><br>
+        New patches may take up to ~1 minute to appear everywhere (CDN cache).
+      </p>
+    </div>
+  </section>
+
+  <!-- RIGHT: patches list -->
+  <section>
+    <div class="card" id="listCard" style="display:none;">
+      <div class="topline">
+        <h2 style="margin:0;"><span class="dot"></span> Live Patches</h2>
+        <span class="pill-count" id="countPill">0 patches</span>
+      </div>
+      <div class="login-badge" id="repoBadge" style="margin-bottom:12px;"></div>
+      <div class="list" id="list"></div>
+      <div class="status" id="listStatus"></div>
+    </div>
+  </section>
+</main>
+<footer>MRCY External • <b>Dual Purpose</b> • Admin Dashboard</footer>
+
+<script>
+const OWNER = 'mrcyzia-hub';
+const REPO = '3105-patches';
+const BRANCH = 'main';
+const INDEX_PATH = 'patches/index.json';
+const FILES_DIR = 'patches/files';
+const INDEX_URL = `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/${INDEX_PATH}`;
+
+let token = sessionStorage.getItem('mrcy.admin.token') || '';
+let indexSha = null;
+let patches = [];
+let editingId = null;
+let busy = false;
+
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function toBase64(bytes) {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+function fromBase64(b64) {
+  const clean = b64.replace(/\s/g, '');
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+function setStatus(el, text, ok) {
+  el.textContent = text || '';
+  el.className = 'status' + (text ? (ok ? ' ok' : ' err') : '');
+}
+
+async function gh(method, path, body) {
+  const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json'
+    },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  if (res.status === 204) return null;
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    const err = new Error((data && data.message) || `GitHub error ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+async function getUser() {
+  const res = await fetch('https://api.github.com/user', {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' }
+  });
+  if (!res.ok) throw new Error('Invalid or expired token');
+  return res.json();
+}
+
+async function loadIndex() {
+  const data = await gh('GET', `contents/${INDEX_PATH}?ref=${BRANCH}`);
+  indexSha = data.sha;
+  const text = dec.decode(fromBase64(data.content));
+  let parsed = {};
+  try { parsed = JSON.parse(text); } catch (e) { parsed = {}; }
+  patches = Array.isArray(parsed.patches) ? parsed.patches : [];
+}
+
+async function saveIndex() {
+  const payload = JSON.stringify({ patches, updatedAt: new Date().toISOString() }, null, 2) + '\n';
+  const content = toBase64(enc.encode(payload));
+  const body = { message: 'admin: update patches index', content, branch: BRANCH };
+  if (indexSha) body.sha = indexSha;
+  let res;
+  try {
+    res = await gh('PUT', `contents/${INDEX_PATH}`, body);
+  } catch (e) {
+    if (e.status === 409 || e.status === 422) {
+      await loadIndex();
+      body.sha = indexSha;
+      res = await gh('PUT', `contents/${INDEX_PATH}`, body);
+    } else { throw e; }
+  }
+  indexSha = res.content.sha;
+}
+
+function sanitizeFileName(name) {
+  let base = name.replace(/\\/g, '/').split('/').pop().trim();
+  base = base.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/-+/g, '-');
+  if (!/\.3105$/i.test(base)) base += '.3105';
+  return base;
+}
+
+async function uploadFile(file) {
+  const fileName = sanitizeFileName(file.name);
+  const path = `${FILES_DIR}/${fileName}`;
+  const content = toBase64(new Uint8Array(await file.arrayBuffer()));
+  let sha = null;
+  try {
+    const existing = await gh('GET', `contents/${encodeURIComponent(path)}?ref=${BRANCH}`);
+    sha = existing.sha;
+  } catch (e) { /* new file */ }
+  const body = { message: `admin: upload ${fileName}`, content, branch: BRANCH };
+  if (sha) body.sha = sha;
+  await gh('PUT', `contents/${encodeURIComponent(path)}`, body);
+  return { fileName, size: file.size };
+}
+
+async function deleteFile(fileName) {
+  try {
+    const existing = await gh('GET', `contents/${encodeURIComponent(FILES_DIR + '/' + fileName)}?ref=${BRANCH}`);
+    await gh('DELETE', `contents/${encodeURIComponent(FILES_DIR + '/' + fileName)}`, {
+      message: `admin: remove ${fileName}`,
+      sha: existing.sha,
+      branch: BRANCH
+    });
+  } catch (e) {
+    if (e.status !== 404) throw e;
+  }
+}
+
+function uid() {
+  if (crypto && crypto.randomUUID) return crypto.randomUUID();
+  return 'p-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+function render() {
+  const list = $('list');
+  const count = $('countPill');
+  count.textContent = `${patches.length} patch${patches.length === 1 ? '' : 'es'}`;
+  list.innerHTML = '';
+  if (!patches.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'No patches yet. Add your first .3105 patch from the form.';
+    list.appendChild(empty);
+    return;
+  }
+  patches.forEach((p) => {
+    const item = document.createElement('div');
+    item.className = 'item';
+
+    const main = document.createElement('div');
+    main.className = 'main';
+
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = p.name || '(no name)';
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + (p.category || 'aim');
+    badge.textContent = (p.category || 'aim').toUpperCase();
+    meta.appendChild(badge);
+    const rest = document.createElement('span');
+    rest.textContent = `${p.subtitle || 'SAFE'} • ${p.section || 'FF NORMAL'} • ${p.fileName}`;
+    meta.appendChild(rest);
+
+    main.appendChild(name);
+    main.appendChild(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+
+    const editBtn = document.createElement('button');
+    editBtn.className = 'ghost small';
+    editBtn.textContent = 'Edit';
+    editBtn.onclick = () => startEdit(p.id);
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'danger small';
+    delBtn.textContent = 'Delete';
+    delBtn.onclick = () => removePatch(p.id);
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+
+    item.appendChild(main);
+    item.appendChild(actions);
+    list.appendChild(item);
+  });
+}
+
+function setBusy(value) {
+  busy = value;
+  $('saveBtn').disabled = value;
+  $('connectBtn').disabled = value;
+  $('saveBtn').textContent = value ? 'Working…' : 'Save Patch';
+}
+
+function resetForm() {
+  editingId = null;
+  $('editorTitle').textContent = 'Add Patch';
+  $('name').value = '';
+  $('subtitle').value = '';
+  $('section').value = 'FF NORMAL';
+  $('category').value = 'aim';
+  $('file').value = '';
+  $('fileNote').textContent = '';
+  $('cancelBtn').style.display = 'none';
+  setStatus($('editorStatus'), '', true);
+}
+
+function startEdit(id) {
+  const p = patches.find((x) => x.id === id);
+  if (!p) return;
+  editingId = id;
+  $('editorTitle').textContent = 'Edit Patch';
+  $('name').value = p.name || '';
+  $('subtitle').value = p.subtitle || '';
+  $('section').value = p.section || 'FF NORMAL';
+  $('category').value = p.category || 'aim';
+  $('file').value = '';
+  $('fileNote').textContent = p.fileName ? `(current: ${p.fileName})` : '';
+  $('cancelBtn').style.display = '';
+  setStatus($('editorStatus'), '', true);
+  $('editorCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function savePatch() {
+  if (busy) return;
+  const name = $('name').value.trim();
+  const subtitle = $('subtitle').value.trim() || 'SAFE';
+  const section = $('section').value.trim() || 'FF NORMAL';
+  const category = $('category').value;
+  const fileInput = $('file');
+  const file = fileInput.files && fileInput.files[0];
+
+  if (!name) { setStatus($('editorStatus'), 'Patch name is required.', false); return; }
+  if (!editingId && !file) { setStatus($('editorStatus'), 'Please choose a .3105 package file.', false); return; }
+  if (file && !/\.3105$/i.test(file.name)) { setStatus($('editorStatus'), 'File must be a .3105 package.', false); return; }
+
+  setBusy(true);
+  setStatus($('editorStatus'), 'Uploading…', true);
+  try {
+    const existing = editingId ? patches.find((x) => x.id === editingId) : null;
+    let fileName = existing ? existing.fileName : null;
+    let size = existing ? existing.size : undefined;
+    let oldFileName = null;
+
+    if (file) {
+      const uploaded = await uploadFile(file);
+      fileName = uploaded.fileName;
+      size = uploaded.size;
+      if (existing && existing.fileName && existing.fileName !== fileName) {
+        oldFileName = existing.fileName;
+      }
+    }
+
+    const now = new Date().toISOString();
+    if (existing) {
+      existing.name = name;
+      existing.subtitle = subtitle;
+      existing.section = section;
+      existing.category = category;
+      existing.fileName = fileName;
+      existing.size = size;
+      existing.updatedAt = now;
+      patches = patches.map((p) => p.id === existing.id ? existing : p);
+    } else {
+      patches = [...patches, {
+        id: uid(), name, subtitle, section, category, fileName,
+        size, updatedAt: now, createdAt: now
+      }];
+    }
+
+    setStatus($('editorStatus'), 'Saving index…', true);
+    await saveIndex();
+
+    if (oldFileName) {
+      try { await deleteFile(oldFileName); } catch (e) {}
+    }
+
+    setStatus($('editorStatus'), existing ? 'Patch updated. Users will get it on next refresh.' : 'Patch added. Users will get it on next refresh.', true);
+    render();
+    resetForm();
+    setStatus($('editorStatus'), existing ? 'Patch updated successfully.' : 'Patch added successfully.', true);
+  } catch (e) {
+    setStatus($('editorStatus'), 'Error: ' + e.message, false);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function removePatch(id) {
+  if (busy) return;
+  const p = patches.find((x) => x.id === id);
+  if (!p) return;
+  if (!confirm(`Delete "${p.name}"?\n\nThis removes it from the dashboard and from all users' apps on next refresh.`)) return;
+  setBusy(true);
+  setStatus($('listStatus'), 'Deleting…', true);
+  try {
+    patches = patches.filter((x) => x.id !== id);
+    await saveIndex();
+    if (p.fileName) {
+      try { await deleteFile(p.fileName); } catch (e) {}
+    }
+    render();
+    setStatus($('listStatus'), 'Patch deleted.', true);
+    if (editingId === id) resetForm();
+  } catch (e) {
+    setStatus($('listStatus'), 'Error: ' + e.message, false);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function connect() {
+  token = $('token').value.trim();
+  if (!token) { setStatus($('loginStatus'), 'Please paste your GitHub token.', false); return; }
+  setStatus($('loginStatus'), 'Checking token…', true);
+  try {
+    const user = await getUser();
+    sessionStorage.setItem('mrcy.admin.token', token);
+    await loadIndex();
+    $('loginCard').style.display = 'none';
+    $('editorCard').style.display = '';
+    $('infoCard').style.display = '';
+    $('listCard').style.display = '';
+    $('forgetBtn').style.display = '';
+    $('repoBadge').innerHTML = `Connected as <b>${user.login}</b> • Repository: <b>${OWNER}/${REPO}</b> • Branch: <b>${BRANCH}</b>`;
+    render();
+  } catch (e) {
+    token = '';
+    setStatus($('loginStatus'), 'Error: ' + e.message, false);
+  }
+}
+
+function disconnect() {
+  sessionStorage.removeItem('mrcy.admin.token');
+  token = '';
+  editingId = null;
+  patches = [];
+  indexSha = null;
+  $('loginCard').style.display = '';
+  $('editorCard').style.display = 'none';
+  $('infoCard').style.display = 'none';
+  $('listCard').style.display = 'none';
+  $('token').value = '';
+  setStatus($('loginStatus'), 'Disconnected.', true);
+}
+
+$('connectBtn').onclick = connect;
+$('token').addEventListener('keydown', (e) => { if (e.key === 'Enter') connect(); });
+$('saveBtn').onclick = savePatch;
+$('cancelBtn').onclick = resetForm;
+
+(async function init() {
+  if (token) {
+    $('token').value = token;
+    await connect();
+  }
+})();
+</script>
+</body>
+</html>
