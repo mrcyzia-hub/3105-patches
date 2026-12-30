@@ -7,9 +7,22 @@ struct RemotePatch: Codable, Identifiable, Equatable {
     let name: String
     let subtitle: String?
     let category: String
+    /// "normal" (Free Fire Normal) or "max" (Free Fire MAX).
+    let game: String?
     let section: String?
     let fileName: String
     let updatedAt: String?
+
+    /// Effective game bucket. Uses the explicit `game` field when present and
+    /// falls back to the legacy `section` value ("FF NORMAL" / "FF MAX").
+    var gameKey: String {
+        let raw = (game ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !raw.isEmpty {
+            return (raw.contains("max") || raw.contains("pubg")) ? "max" : "normal"
+        }
+        let legacy = (section ?? "").lowercased()
+        return (legacy.contains("max") || legacy.contains("pubg")) ? "max" : "normal"
+    }
 
     var displaySection: String {
         let value = (section ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
