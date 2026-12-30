@@ -115,6 +115,12 @@
 "patch.title" = "Patch";
 "patch.library_title" = "Thư viện patch";
 "patch.library_subtitle" = "%lld patch sẵn sàng áp dụng";
+"patch.toggle.on_title" = "Patch đang BẬT";
+"patch.toggle.off_title" = "Patch đang TẮT";
+"patch.toggle.on_detail" = "Các tệp đã nhập đang được áp dụng. Tắt để khôi phục tệp gốc.";
+"patch.toggle.off_detail" = "Chưa áp dụng. Bật để áp dụng patch này tự động.";
+"patch.toggle.working_detail" = "Đang xử lý…";
+"patch.toggle.footer" = "BẬT sẽ áp dụng patch đã nhập. TẮT sẽ khôi phục các tệp gốc.";
 "patch.add" = "Thêm dự án patch";
 "patch.new" = "Tạo patch";
 "patch.import" = "Nhập .3105";
