@@ -30,6 +30,7 @@ function defaultDb() {
       normal: { title: 'Free Fire Normal', sections: { aim: [], hologram: [], skin: [] } },
       max: { title: 'Free Fire MAX', sections: { aim: [], hologram: [], skin: [] } }
     },
+    ipas: { normal: null, max: null },
     updatedAt: nowIso()
   };
 }
@@ -56,6 +57,8 @@ function loadDb() {
         }));
       }
     }
+    const srcIpas = raw.ipas && typeof raw.ipas === 'object' ? raw.ipas : {};
+    base.ipas = { normal: srcIpas.normal || null, max: srcIpas.max || null };
     base.updatedAt = raw.updatedAt || nowIso();
     return base;
   } catch (e) {
@@ -161,6 +164,54 @@ async function handle(req, res, url) {
 
   if (pathname === '/api/v1/content' && method === 'GET') {
     return sendJson(res, 200, publicContent());
+  }
+
+  if (pathname === '/api/v1/ipas' && method === 'GET') {
+    const out = {};
+    for (const g of GAMES) {
+      const ipa = db.ipas && db.ipas[g];
+      if (ipa && ipa.enabled !== false) {
+        out[g] = { game: g, version: ipa.version || '', notes: ipa.notes || '', fileName: ipa.fileName, size: ipa.size || 0, updatedAt: ipa.updatedAt, downloadUrl: `/download/ipa/${g}` };
+      }
+    }
+    return sendJson(res, 200, { ipas: out, updatedAt: db.updatedAt });
+  }
+
+  if (pathname.startsWith('/download/ipa/') && method === 'GET') {
+    const game = pathname.slice('/download/ipa/'.length).replace(/\/$/, '');
+    const ipa = db.ipas && db.ipas[game];
+    if (!ipa || !ipa.fileName) return sendJson(res, 404, { error: 'IPA not available' });
+    const target = path.join(FILES_DIR, safeFileName(ipa.fileName));
+    if (!fs.existsSync(target)) return sendJson(res, 404, { error: 'IPA file missing' });
+    const stat = fs.statSync(target);
+    const headers = {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="${safeFileName(ipa.fileName)}"`,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Content-Disposition'
+    };
+    const range = req.headers.range;
+    if (range) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+      if (m) {
+        let start = m[1] ? parseInt(m[1], 10) : 0;
+        let end = m[2] ? parseInt(m[2], 10) : stat.size - 1;
+        if (!m[1] && m[2]) { start = Math.max(0, stat.size - parseInt(m[2], 10)); end = stat.size - 1; }
+        if (start > end || start >= stat.size) {
+          res.writeHead(416, { 'Content-Range': `bytes */${stat.size}`, 'Access-Control-Allow-Origin': '*' });
+          return res.end();
+        }
+        end = Math.min(end, stat.size - 1);
+        res.writeHead(206, Object.assign({ 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': end - start + 1 }, headers));
+        fs.createReadStream(target, { start, end }).pipe(res);
+        return;
+      }
+    }
+    res.writeHead(200, Object.assign({ 'Content-Length': stat.size }, headers));
+    fs.createReadStream(target).pipe(res);
+    return;
   }
 
   if (pathname === '/api/v1/licenses/activate' && method === 'POST') {
@@ -321,6 +372,37 @@ async function handle(req, res, url) {
       saveDb();
       return sendJson(res, 200, { ok: true });
     }
+    if (pathname === '/api/admin/ipas' && method === 'GET') {
+      return sendJson(res, 200, { ipas: db.ipas || {} });
+    }
+    let im = /^\/api\/admin\/ipas\/(normal|max)$/.exec(pathname);
+    if (im && method === 'POST') {
+      const game = im[1];
+      const version = String(url.searchParams.get('version') || '').slice(0, 30);
+      const notes = String(url.searchParams.get('notes') || '').slice(0, 300);
+      let fileName = safeFileName(decodeURIComponent(url.searchParams.get('filename') || ('MRCY-' + game + '.ipa')));
+      if (!/\.ipa$/i.test(fileName)) fileName += '.ipa';
+      const finalPath = path.join(FILES_DIR, fileName);
+      const tmp = finalPath + '.part';
+      await new Promise((resolve, reject) => {
+        const ws = fs.createWriteStream(tmp);
+        req.on('error', reject);
+        ws.on('error', reject);
+        ws.on('finish', resolve);
+        req.pipe(ws);
+      });
+      fs.renameSync(tmp, finalPath);
+      const stat = fs.statSync(finalPath);
+      db.ipas[game] = { game, fileName, version, notes, size: stat.size, enabled: true, updatedAt: nowIso() };
+      saveDb();
+      return sendJson(res, 200, { ok: true, ipa: db.ipas[game] });
+    }
+    if (im && method === 'DELETE') {
+      db.ipas[im[1]] = null;
+      saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
+
     return sendJson(res, 404, { error: 'Not found' });
   }
 
@@ -342,10 +424,26 @@ async function handle(req, res, url) {
   }
 
   // Admin panel page
-  if (method === 'GET' && (pathname === '/' || pathname === '/admin' || pathname === '/admin/' || pathname === '/index.html')) {
+  if (method === 'GET' && (pathname === '/admin' || pathname === '/admin/' || pathname === '/admin.html')) {
     const page = fs.readFileSync(path.join(PUBLIC_DIR, 'admin.html'));
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': page.length, 'Cache-Control': 'no-store' });
     res.end(page);
+    return;
+  }
+  // Public IPA download page
+  if (method === 'GET' && (pathname === '/' || pathname === '/download' || pathname === '/index.html')) {
+    const rows = GAMES.map((g) => {
+      const ipa = db.ipas && db.ipas[g];
+      const title = g === 'normal' ? 'FREE FIRE NORMAL' : 'FREE FIRE MAX';
+      if (!ipa || ipa.enabled === false) {
+        return `<div class="card"><h2>${title}</h2><p class="muted">No IPA uploaded yet.</p></div>`;
+      }
+      const mb = ((ipa.size || 0) / 1048576).toFixed(1);
+      return `<div class="card"><h2>${title}</h2><p>Version <b>${esc(ipa.version || '-')}</b> &nbsp;•&nbsp; ${mb} MB</p><p class="muted">${esc(ipa.notes || '')}</p><a class="btn" href="/download/ipa/${g}">DOWNLOAD IPA</a></div>`;
+    }).join('');
+    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MRCY External — IPA Downloads</title><style>body{margin:0;font-family:Segoe UI,Arial,sans-serif;background:radial-gradient(600px 300px at 50% -10%,rgba(255,40,40,.35),transparent 70%),#070203;color:#fff;min-height:100vh}.wrap{max-width:720px;margin:0 auto;padding:40px 18px}h1{text-align:center;font-size:34px;letter-spacing:3px;margin:0;background:linear-gradient(180deg,#fff,#ff8a8a 60%,#ff2b2b);-webkit-background-clip:text;background-clip:text;color:transparent}.sub{text-align:center;color:#ff6b6b;font-weight:800;letter-spacing:4px;font-size:12px;margin:8px 0 28px}.card{background:#150708;border:1px solid rgba(255,70,70,.35);border-radius:18px;padding:20px;margin-bottom:16px;box-shadow:0 12px 28px rgba(0,0,0,.5)}h2{margin:0 0 8px;color:#ff5c5c;font-size:16px;letter-spacing:2px}.muted{color:#b9a3a3;font-size:13px}.btn{display:inline-block;margin-top:10px;padding:12px 22px;border-radius:12px;background:linear-gradient(135deg,#ff2b2b,#a3080f);color:#fff;font-weight:800;text-decoration:none;letter-spacing:.5px}</style></head><body><div class="wrap"><h1>MRCY EXTERNAL</h1><div class="sub">OFFICIAL IPA DOWNLOADS</div>${rows}<p class="sub" style="margin-top:22px">DUAL PURPOSE • PLAY SMOOTH • STAY SAFE</p></div></body></html>`;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html), 'Cache-Control': 'no-store' });
+    res.end(html);
     return;
   }
   return sendJson(res, 404, { error: 'Not found' });
