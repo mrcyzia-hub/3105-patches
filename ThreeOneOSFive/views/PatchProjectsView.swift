@@ -486,25 +486,37 @@ private struct PatchProjectDetailView: View {
     let projectID: UUID
     @State private var showEditor = false
     @State private var editingRule: PatchRule?
-    @State private var showApplyConfirmation = false
-    @State private var showRestoreConfirmation = false
     @State private var showChangedRestoreConfirmation = false
-    @State private var showResetConfirmation = false
     @State private var restoreChangedPaths: [String] = []
     @State private var isWorking = false
     @State private var actionAlert: PatchStoreAlert?
     @State private var shareRequest: PatchShareRequest?
+    @State private var receipt: PatchTransactionReceipt?
 
     private var item: PatchLibraryItem? {
         store.items.first(where: { $0.id == projectID })
     }
 
-    private var receipt: PatchTransactionReceipt? {
-        DevicePatchService.latestReceipt(projectID: projectID)
+    private var isApplied: Bool {
+        receipt != nil
     }
 
     private var isWorkspaceProject: Bool {
         (item?.summary.schemaVersion ?? 1) >= 2
+    }
+
+    private var toggleBinding: Binding<Bool> {
+        Binding(
+            get: { isApplied },
+            set: { newValue in
+                guard !isWorking else { return }
+                if newValue {
+                    apply()
+                } else {
+                    prepareRestore()
+                }
+            }
+        )
     }
 
     var body: some View {
@@ -513,6 +525,48 @@ private struct PatchProjectDetailView: View {
 
             List {
                 if let item, let project = item.project {
+                    Section {
+                        HStack(spacing: 14) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(isApplied
+                                        ? AnyShapeStyle(AppTheme.brandGradient)
+                                        : AnyShapeStyle(AppTheme.accentSoft))
+                                    .frame(width: 44, height: 44)
+                                Image(systemName: isApplied ? "checkmark.shield.fill" : "shield")
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundStyle(isApplied ? Color.white : AppTheme.accent)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(language.text(isApplied
+                                    ? "patch.toggle.on_title"
+                                    : "patch.toggle.off_title"))
+                                    .font(.system(.body, design: .rounded).weight(.semibold))
+                                Text(language.text(isWorking
+                                    ? "patch.toggle.working_detail"
+                                    : (isApplied
+                                        ? "patch.toggle.on_detail"
+                                        : "patch.toggle.off_detail")))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            if isWorking {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                            Toggle("", isOn: toggleBinding)
+                                .labelsHidden()
+                                .toggleStyle(SwitchToggleStyle(tint: AppTheme.accent))
+                                .disabled(isWorking)
+                                .accessibilityLabel(language.text("patch.toggle.on_title"))
+                        }
+                        .padding(.vertical, 4)
+                    } footer: {
+                        Text(language.text("patch.toggle.footer"))
+                    }
+
                     Section(language.text("patch.information")) {
                         if !project.author.isEmpty {
                             patchInfoRow(
@@ -633,37 +687,6 @@ private struct PatchProjectDetailView: View {
                         }
                     }
 
-                    Section {
-                        Button {
-                            showApplyConfirmation = true
-                        } label: {
-                            actionLabel("patch.apply", systemImage: "checkmark.shield.fill")
-                        }
-                        .disabled(isWorking || receipt != nil)
-
-                        if receipt != nil {
-                            Button {
-                                showResetConfirmation = true
-                            } label: {
-                                actionLabel("patch.reset", systemImage: "arrow.counterclockwise.circle")
-                            }
-                            .disabled(isWorking)
-
-                            Button(role: .destructive) {
-                                showRestoreConfirmation = true
-                            } label: {
-                                actionLabel("patch.restore", systemImage: "arrow.uturn.backward.circle")
-                            }
-                            .disabled(isWorking)
-                        }
-
-                        Button(action: prepareExport) {
-                            actionLabel("patch.export", systemImage: "square.and.arrow.up")
-                        }
-                        .disabled(isWorking)
-                    } footer: {
-                        Text(language.text("patch.apply_footer"))
-                    }
                 }
             }
             .listStyle(.insetGrouped)
@@ -672,13 +695,26 @@ private struct PatchProjectDetailView: View {
         .navigationTitle(item?.project?.name ?? language.text("patch.title"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .onAppear {
+            receipt = DevicePatchService.latestReceipt(projectID: projectID)
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 if isWorking {
                     ProgressView()
-                } else if !isWorkspaceProject, item?.canInspectContents == true {
-                    Button(language.text("patch.edit")) { showEditor = true }
+                } else {
+                    HStack(spacing: 14) {
+                        Button(action: prepareExport) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
                         .disabled(item?.project == nil)
+                        .accessibilityLabel(language.text("patch.export"))
+
+                        if !isWorkspaceProject, item?.canInspectContents == true {
+                            Button(language.text("patch.edit")) { showEditor = true }
+                                .disabled(item?.project == nil)
+                        }
+                    }
                 }
             }
         }
@@ -698,26 +734,6 @@ private struct PatchProjectDetailView: View {
             }
         }
         .confirmationDialog(
-            language.text("patch.apply_confirm_title"),
-            isPresented: $showApplyConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(language.text("patch.apply")) { apply() }
-            Button(language.text("common.cancel"), role: .cancel) {}
-        } message: {
-            Text(language.text("patch.apply_confirm_message"))
-        }
-        .confirmationDialog(
-            language.text("patch.restore_confirm_title"),
-            isPresented: $showRestoreConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(language.text("patch.restore"), role: .destructive) { prepareRestore() }
-            Button(language.text("common.cancel"), role: .cancel) {}
-        } message: {
-            Text(language.text("patch.restore_confirm_message"))
-        }
-        .confirmationDialog(
             language.text("patch.restore_changed_title"),
             isPresented: $showChangedRestoreConfirmation,
             titleVisibility: .visible
@@ -728,16 +744,6 @@ private struct PatchProjectDetailView: View {
             Button(language.text("common.cancel"), role: .cancel) {}
         } message: {
             Text(changedRestoreMessage)
-        }
-        .confirmationDialog(
-            language.text("patch.reset_confirm_title"),
-            isPresented: $showResetConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(language.text("patch.reset"), role: .destructive) { resetToAppliedState() }
-            Button(language.text("common.cancel"), role: .cancel) {}
-        } message: {
-            Text(language.text("patch.reset_confirm_message"))
         }
         .alert(item: $actionAlert) { alert in
             Alert(
@@ -750,11 +756,6 @@ private struct PatchProjectDetailView: View {
             PatchActivityView(items: [request.url])
                 .ignoresSafeArea()
         }
-    }
-
-    private func actionLabel(_ key: String, systemImage: String) -> some View {
-        Label(language.text(key), systemImage: systemImage)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func patchInfoRow(
@@ -834,6 +835,7 @@ private struct PatchProjectDetailView: View {
                 _ = try DevicePatchService.apply(project: project)
                 await MainActor.run {
                     store.reload()
+                    receipt = DevicePatchService.latestReceipt(projectID: projectID)
                     isWorking = false
                     actionAlert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.applied_message")
                 }
@@ -916,6 +918,7 @@ private struct PatchProjectDetailView: View {
                 if inspection.changedTargets.isEmpty {
                     try DevicePatchService.restore(receipt: receipt)
                     await MainActor.run {
+                        receipt = DevicePatchService.latestReceipt(projectID: projectID)
                         isWorking = false
                         actionAlert = PatchStoreAlert(
                             titleKey: "common.done",
@@ -960,6 +963,7 @@ private struct PatchProjectDetailView: View {
                     allowChangedTargets: allowChangedTargets
                 )
                 await MainActor.run {
+                    receipt = DevicePatchService.latestReceipt(projectID: projectID)
                     isWorking = false
                     actionAlert = PatchStoreAlert(titleKey: "common.done", messageKey: "patch.restored_message")
                 }
@@ -976,43 +980,6 @@ private struct PatchProjectDetailView: View {
                 await MainActor.run {
                     isWorking = false
                     actionAlert = PatchStoreAlert(titleKey: "common.failed", messageKey: "patch.error.restore")
-                }
-            }
-        }
-    }
-
-    private func resetToAppliedState() {
-        guard let receipt, let project = item?.project else { return }
-        isWorking = true
-        Task.detached(priority: .userInitiated) {
-            do {
-                try DevicePatchService.resetToAppliedState(
-                    receipt: receipt,
-                    project: project
-                )
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(
-                        titleKey: "common.done",
-                        messageKey: "patch.reset_message"
-                    )
-                }
-            } catch let error as PatchPackageError {
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(
-                        titleKey: "common.failed",
-                        messageKey: privateErrorKey(for: error),
-                        messageArgument: privateErrorArgument(for: error)
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    isWorking = false
-                    actionAlert = PatchStoreAlert(
-                        titleKey: "common.failed",
-                        messageKey: "patch.error.reset"
-                    )
                 }
             }
         }
