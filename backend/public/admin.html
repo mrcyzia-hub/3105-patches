@@ -77,8 +77,39 @@
     <div class="tabs">
       <button id="tabKeys" class="active">License Keys</button>
       <button id="tabContent">Content Manager</button>
+      <button id="tabIpas">IPA Distribution</button>
       <button id="logoutBtn" style="flex:0 0 110px;" class="ghost">Logout</button>
     </div>
+
+    <!-- IPA DISTRIBUTION -->
+    <section id="ipasPanel" class="hidden">
+      <div class="card" data-game="normal">
+        <h2><span class="dot"></span> Free Fire Normal — IPA</h2>
+        <div class="row">
+          <div><label>Version</label><input id="ipaVersion_normal" placeholder="e.g. 2.0"></div>
+          <div><label>Notes (optional)</label><input id="ipaNotes_normal" placeholder="Release notes"></div>
+          <div><label>IPA File</label><input id="ipaFile_normal" type="file" accept=".ipa"></div>
+          <div style="flex:0 0 auto;"><button onclick="uploadIpa('normal')">Upload / Replace</button></div>
+        </div>
+        <div class="list" id="ipaInfo_normal" style="margin-top:12px;"></div>
+        <div class="status" id="ipaStatus_normal"></div>
+      </div>
+      <div class="card" data-game="max">
+        <h2><span class="dot"></span> Free Fire MAX — IPA</h2>
+        <div class="row">
+          <div><label>Version</label><input id="ipaVersion_max" placeholder="e.g. 2.0"></div>
+          <div><label>Notes (optional)</label><input id="ipaNotes_max" placeholder="Release notes"></div>
+          <div><label>IPA File</label><input id="ipaFile_max" type="file" accept=".ipa"></div>
+          <div style="flex:0 0 auto;"><button onclick="uploadIpa('max')">Upload / Replace</button></div>
+        </div>
+        <div class="list" id="ipaInfo_max" style="margin-top:12px;"></div>
+        <div class="status" id="ipaStatus_max"></div>
+      </div>
+      <div class="card">
+        <h2><span class="dot"></span> Public Download Page</h2>
+        <p class="hint">Users can download both IPAs from the public page: <code>/</code> (e.g. <code>https://your-domain.com/</code>). App API: <code>/api/v1/ipas</code>. Large files are streamed and support resume (HTTP Range).</p>
+      </div>
+    </section>
 
     <!-- KEYS -->
     <section id="keysPanel">
@@ -284,12 +315,55 @@ async function saveFeature() {
   $('saveFeatureBtn').disabled = false;
 }
 
+// ---------- IPAs ----------
+let ipaCache = {};
+function renderIpas() {
+  ['normal', 'max'].forEach((game) => {
+    const box = $('ipaInfo_' + game); const ipa = ipaCache[game];
+    if (!ipa) { box.innerHTML = '<div class="empty">No IPA uploaded for this game yet.</div>'; return; }
+    box.innerHTML = `<div class="item"><div class="main"><div class="name">${esc(ipa.fileName)}</div>
+      <div class="meta"><span class="badge active">LIVE</span> version ${esc(ipa.version || '-')} • ${(ipa.size / 1048576).toFixed(1)} MB • updated ${esc((ipa.updatedAt || '').slice(0, 10))}</div></div>
+      <div class="row" style="gap:6px;flex-wrap:nowrap;"><a class="small ghost" style="padding:8px 12px;border-radius:10px;text-decoration:none;border:1px solid var(--line);color:#ffd0d0;font-size:11.5px;font-weight:800;" href="/download/ipa/${game}" target="_blank">Download</a>
+      <button class="small danger" onclick="deleteIpa('${game}')">Delete</button></div></div>`;
+  });
+}
+async function loadIpas() {
+  try { const r = await api('GET', '/api/admin/ipas'); ipaCache = r.ipas || {}; renderIpas(); } catch (e) { setStatus($('ipaStatus_normal'), e.message, false); }
+}
+async function uploadIpa(game) {
+  const fileInput = $('ipaFile_' + game); const file = fileInput.files && fileInput.files[0];
+  const st = $('ipaStatus_' + game);
+  if (!file) { setStatus(st, 'Please choose an .ipa file.', false); return; }
+  if (!/\.ipa$/i.test(file.name)) { setStatus(st, 'File must be an .ipa.', false); return; }
+  setStatus(st, 'Uploading ' + (file.size / 1048576).toFixed(1) + ' MB…', true);
+  try {
+    const qs = new URLSearchParams({ filename: file.name, version: $('ipaVersion_' + game).value.trim(), notes: $('ipaNotes_' + game).value.trim() });
+    const res = await fetch('/api/admin/ipas/' + game + '?' + qs.toString(), {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/octet-stream' }, token ? { Authorization: 'Bearer ' + token } : {}),
+      body: file
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    setStatus(st, 'Uploaded. Public page and app now serve the new IPA.', true);
+    fileInput.value = '';
+    await loadIpas();
+  } catch (e) { setStatus(st, e.message, false); }
+}
+async function deleteIpa(game) {
+  if (!confirm('Remove the ' + (game === 'max' ? 'Free Fire MAX' : 'Free Fire Normal') + ' IPA from downloads?')) return;
+  try { await api('DELETE', '/api/admin/ipas/' + game); await loadIpas(); setStatus($('ipaStatus_' + game), 'Deleted.', true); } catch (e) { setStatus($('ipaStatus_' + game), e.message, false); }
+}
+
 function showPanel(which) {
   $('keysPanel').classList.toggle('hidden', which !== 'keys');
   $('contentPanel').classList.toggle('hidden', which !== 'content');
+  $('ipasPanel').classList.toggle('hidden', which !== 'ipas');
   $('tabKeys').classList.toggle('active', which === 'keys');
   $('tabContent').classList.toggle('active', which === 'content');
+  $('tabIpas').classList.toggle('active', which === 'ipas');
   if (which === 'content') loadContent();
+  if (which === 'ipas') loadIpas();
 }
 
 $('loginBtn').onclick = login;
@@ -297,6 +371,7 @@ $('password').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(
 $('logoutBtn').onclick = logout;
 $('tabKeys').onclick = () => showPanel('keys');
 $('tabContent').onclick = () => showPanel('content');
+$('tabIpas').onclick = () => showPanel('ipas');
 $('genBtn').onclick = generateKeys;
 $('saveFeatureBtn').onclick = saveFeature;
 $('cancelEditBtn').onclick = resetFeatureForm;
@@ -305,7 +380,7 @@ $('listSection').onchange = renderFeatures;
 
 (async function init() {
   if (token) {
-    try { await api('GET', '/api/admin/keys'); $('loginCard').classList.add('hidden'); $('app').classList.remove('hidden'); await Promise.all([loadKeys(), loadContent()]); }
+    try { await api('GET', '/api/admin/keys'); $('loginCard').classList.add('hidden'); $('app').classList.remove('hidden'); await Promise.all([loadKeys(), loadContent(), loadIpas()]); }
     catch (e) { token = ''; sessionStorage.removeItem('mrcy.backend.token'); }
   }
 })();
