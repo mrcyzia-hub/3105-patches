@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MRCY Reseller Dashboard</title>
+<style>
+  :root { --bg:#0b0b0d; --panel:#16171a; --panel2:#1e1f23; --line:rgba(255,255,255,.12); --muted:#9b9ba3; --silver:#e7e7ec; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:'Segoe UI',system-ui,Arial,sans-serif; color:#fff; min-height:100vh;
+    background: radial-gradient(700px 380px at 20% -5%, rgba(255,255,255,.08), transparent 70%),
+                radial-gradient(700px 460px at 100% 20%, rgba(255,255,255,.05), transparent 70%), var(--bg); }
+  header { padding:24px 18px 8px; text-align:center; }
+  h1 { margin:0; font-size:26px; letter-spacing:3px; font-weight:900;
+    background:linear-gradient(180deg,#ffffff,#c9c9d1 60%,#7d7d86); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  header p { margin:6px 0 0; color:var(--muted); font-weight:800; letter-spacing:4px; font-size:11px; }
+  main { max-width:1080px; margin:0 auto; padding:14px 16px 60px; }
+  .card { background:linear-gradient(180deg, rgba(30,31,35,.96), rgba(18,19,22,.97)); border:1px solid var(--line);
+    border-radius:18px; padding:18px; box-shadow:0 14px 32px rgba(0,0,0,.55); margin-bottom:16px; }
+  h2 { margin:0 0 12px; font-size:14px; letter-spacing:1.4px; text-transform:uppercase; color:var(--silver); display:flex; align-items:center; gap:8px; }
+  h2 .dot { width:8px; height:8px; border-radius:50%; background:#fff; box-shadow:0 0 10px rgba(255,255,255,.7); }
+  label { display:block; font-size:11px; font-weight:800; color:#c9c9d1; margin:10px 0 5px; letter-spacing:.7px; text-transform:uppercase; }
+  input, select { width:100%; padding:10px 12px; border-radius:11px; border:1px solid var(--line); background:#0e0f11; color:#fff; font-size:14px; outline:none; }
+  input:focus { border-color:rgba(255,255,255,.45); }
+  button { cursor:pointer; border:none; border-radius:11px; padding:10px 15px; font-weight:800; font-size:13px; color:#111;
+    background:linear-gradient(180deg,#ffffff,#c7c7cf); box-shadow:0 6px 16px rgba(0,0,0,.4); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:#e7e7ec; box-shadow:none; }
+  button.small { padding:6px 10px; font-size:11.5px; border-radius:9px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  .row > div { flex:1; min-width:130px; }
+  .status { margin-top:10px; font-size:13px; min-height:18px; color:var(--muted); word-break:break-word; }
+  .status.ok { color:#b9f6c4; } .status.err { color:#ff9c9c; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+  @media(max-width:620px){ .stats{ grid-template-columns:repeat(2,1fr); } }
+  .stat { background:var(--panel2); border:1px solid var(--line); border-radius:14px; padding:14px; text-align:center; }
+  .stat .v { font-size:24px; font-weight:900; color:#fff; }
+  .stat .l { font-size:10px; font-weight:800; letter-spacing:1.2px; color:var(--muted); margin-top:4px; text-transform:uppercase; }
+  .durations { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+  .dur { border:1px solid var(--line); border-radius:14px; padding:12px; background:#101114; cursor:pointer; text-align:center; }
+  .dur.active { background:linear-gradient(180deg,#f2f2f5,#c2c2ca); color:#111; border-color:#fff; }
+  .dur.active .p { color:#333; } .dur.disabled { opacity:.35; cursor:not-allowed; }
+  .dur .t { font-weight:900; font-size:14px; letter-spacing:.6px; } .dur .p { font-size:11.5px; color:var(--muted); margin-top:3px; }
+  .list { display:flex; flex-direction:column; gap:8px; max-height:420px; overflow:auto; }
+  .item { display:flex; gap:10px; align-items:center; padding:10px 12px; border-radius:12px; background:#101114; border:1px solid rgba(255,255,255,.08); flex-wrap:wrap; }
+  .item .main { flex:1; min-width:180px; }
+  .item .name { font-weight:800; font-size:13.5px; letter-spacing:.3px; font-family:Consolas,monospace; }
+  .item .meta { font-size:11.5px; color:var(--muted); margin-top:3px; }
+  .badge { display:inline-block; font-size:10px; font-weight:900; letter-spacing:.6px; padding:3px 8px; border-radius:999px; margin-right:5px;
+    background:rgba(255,255,255,.10); border:1px solid rgba(255,255,255,.22); color:#e7e7ec; }
+  .empty { padding:18px; text-align:center; color:var(--muted); font-size:13px; border:1px dashed var(--line); border-radius:12px; }
+  .hidden { display:none !important; }
+  .tabs { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
+  .tabs button.active { background:linear-gradient(180deg,#ffffff,#c7c7cf); color:#111; }
+  .tabs button:not(.active) { background:transparent; border:1px solid var(--line); color:#e7e7ec; }
+  .note { font-size:12px; color:var(--muted); line-height:1.5; }
+  a { color:#e7e7ec; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MRCY EXTERNAL</h1>
+  <p>RESELLER DASHBOARD</p>
+</header>
+<main>
+  <div class="card" id="loginCard">
+    <h2><span class="dot"></span> Reseller Login</h2>
+    <label>Username</label><input id="username" autocomplete="username" placeholder="your username">
+    <label>Password</label><input id="password" type="password" autocomplete="current-password" placeholder="your password">
+    <div style="margin-top:14px;"><button id="loginBtn">Login</button></div>
+    <div class="status" id="loginStatus"></div>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="tabs">
+      <button id="tabKeys" class="active">Generate Keys</button>
+      <button id="tabTx">Transactions</button>
+      <button id="tabAccount">Account</button>
+      <button id="logoutBtn" class="ghost" style="margin-left:auto;">Logout</button>
+    </div>
+
+    <section id="panelKeys">
+      <div class="card">
+        <h2><span class="dot"></span> <span id="helloName">My Account</span></h2>
+        <div class="stats">
+          <div class="stat"><div class="v" id="statCredits">0</div><div class="l">Available Credits</div></div>
+          <div class="stat"><div class="v" id="statUsed">0</div><div class="l">Used Credits</div></div>
+          <div class="stat"><div class="v" id="statKeys">0</div><div class="l">Keys Generated</div></div>
+          <div class="stat"><div class="v" id="statStatus">-</div><div class="l">Status</div></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2><span class="dot"></span> Generate License Keys</h2>
+        <label>Key Duration (only enabled types work)</label>
+        <div class="durations" id="durations"></div>
+        <div class="row" style="margin-top:12px;">
+          <div><label>How many keys</label><input id="count" type="number" min="1" max="100" value="1"></div>
+          <div><label>Note (optional)</label><input id="note" placeholder="e.g. customer name"></div>
+          <div style="flex:0 0 auto;"><button id="genBtn">Generate Keys</button></div>
+        </div>
+        <div class="status" id="genStatus"></div>
+        <div class="list" id="newKeys" style="margin-top:10px;"></div>
+      </div>
+      <div class="card">
+        <h2><span class="dot"></span> My Keys</h2>
+        <div class="list" id="keysList"></div>
+        <div class="status" id="keysStatus"></div>
+      </div>
+    </section>
+
+    <section id="panelTx" class="hidden">
+      <div class="card">
+        <h2><span class="dot"></span> Transaction History</h2>
+        <div class="list" id="txList"></div>
+      </div>
+    </section>
+
+    <section id="panelAccount" class="hidden">
+      <div class="card">
+        <h2><span class="dot"></span> Change Password</h2>
+        <div class="row">
+          <div><label>Current Password</label><input id="curPass" type="password" autocomplete="current-password"></div>
+          <div><label>New Password</label><input id="newPass" type="password" autocomplete="new-password"></div>
+        </div>
+        <div style="margin-top:14px;"><button id="passBtn">Update Password</button></div>
+        <div class="status" id="passStatus"></div>
+      </div>
+      <div class="card">
+        <h2><span class="dot"></span> Account Info</h2>
+        <div class="note" id="accountInfo"></div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let token = sessionStorage.getItem('mrcy.reseller.token') || '';
+let me = null, pricing = { hourly: 0, weekly: 0, monthly: 0 }, selectedDuration = '';
+const LABEL = { hourly: 'HOURLY', weekly: 'WEEKLY', monthly: 'MONTHLY' };
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
+    body: body ? JSON.stringify(body) : undefined
+  });
+  let data = null; try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+  return data;
+}
+function setStatus(el, text, ok) { el.textContent = text || ''; el.className = 'status' + (text ? (ok ? ' ok' : ' err') : ''); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c])); }
+
+async function login() {
+  setStatus($('loginStatus'), 'Logging in…', true);
+  try {
+    const r = await api('POST', '/api/reseller/login', { username: $('username').value, password: $('password').value });
+    token = r.token; sessionStorage.setItem('mrcy.reseller.token', token);
+    $('loginCard').classList.add('hidden'); $('app').classList.remove('hidden');
+    await refreshAll();
+  } catch (e) { setStatus($('loginStatus'), e.message, false); }
+}
+function logout() { token = ''; sessionStorage.removeItem('mrcy.reseller.token'); location.reload(); }
+
+function renderDurations() {
+  const box = $('durations'); box.innerHTML = '';
+  const allowed = (me && me.allowedDurations) || [];
+  ['hourly', 'weekly', 'monthly'].forEach((t) => {
+    const ok = allowed.includes(t);
+    const d = document.createElement('div');
+    d.className = 'dur' + (selectedDuration === t ? ' active' : '') + (ok ? '' : ' disabled');
+    d.innerHTML = `<div class="t">${LABEL[t]}</div><div class="p">${ok ? (pricing[t] + ' credits') : 'Not enabled'}</div>`;
+    if (ok) d.onclick = () => { selectedDuration = t; renderDurations(); };
+    box.appendChild(d);
+  });
+  if (!allowed.includes(selectedDuration)) selectedDuration = allowed[0] || '';
+  if (selectedDuration && !box.querySelector('.dur.active')) renderDurations();
+}
+
+async function refreshAll() {
+  try {
+    const r = await api('GET', '/api/reseller/me');
+    me = r.reseller; pricing = r.pricing || pricing;
+    $('helloName').textContent = me.name || me.username;
+    $('statCredits').textContent = me.credits; $('statUsed').textContent = me.usedCredits;
+    $('statKeys').textContent = me.keysGenerated; $('statStatus').textContent = (me.status || '').toUpperCase();
+    $('accountInfo').innerHTML = `Username: <b>${esc(me.username)}</b><br>Name: ${esc(me.name)}<br>Max keys per batch: ${me.batchLimit}<br>Enabled durations: ${(me.allowedDurations || []).map((d) => LABEL[d]).join(', ') || '-'}<br>Credits: ${me.credits}`;
+    renderDurations();
+    await Promise.all([loadKeys(), loadTx()]);
+  } catch (e) { if (/login|disabled/i.test(e.message)) logout(); else setStatus($('keysStatus'), e.message, false); }
+}
+async function loadKeys() {
+  const r = await api('GET', '/api/reseller/keys');
+  const list = $('keysList'); list.innerHTML = '';
+  if (!r.keys.length) { list.innerHTML = '<div class="empty">No keys generated yet.</div>'; return; }
+  r.keys.forEach((k) => {
+    const item = document.createElement('div'); item.className = 'item';
+    item.innerHTML = `<div class="main"><div class="name">${esc(k.key)}</div>
+      <div class="meta"><span class="badge">${esc((k.durationType || 'custom').toUpperCase())}</span><span class="badge">${esc(k.status.toUpperCase())}</span>
+      ${k.durationDays} day${k.durationDays === 1 ? '' : 's'}${k.expiresAt ? ' • expires ' + esc(k.expiresAt.slice(0, 16).replace('T', ' ')) : ''}${k.note ? ' • ' + esc(k.note) : ''}</div></div>
+      <button class="small ghost" onclick="navigator.clipboard && navigator.clipboard.writeText('${esc(k.key)}')">Copy</button>`;
+    list.appendChild(item);
+  });
+}
+async function loadTx() {
+  const r = await api('GET', '/api/reseller/transactions');
+  const list = $('txList'); list.innerHTML = '';
+  if (!r.transactions.length) { list.innerHTML = '<div class="empty">No transactions yet.</div>'; return; }
+  r.transactions.forEach((t) => {
+    const item = document.createElement('div'); item.className = 'item';
+    const sign = t.amount > 0 ? '+' : '';
+    item.innerHTML = `<div class="main"><div class="name">${sign}${t.amount} credits <span class="badge">${esc(t.type)}</span></div>
+      <div class="meta">${esc(t.note || '')} • balance ${t.balanceAfter} • ${esc((t.createdAt || '').slice(0, 16).replace('T', ' '))}</div></div>`;
+    list.appendChild(item);
+  });
+}
+async function generate() {
+  if (!me) return;
+  if (!selectedDuration) { setStatus($('genStatus'), 'No key duration is enabled for your account.', false); return; }
+  $('genBtn').disabled = true; setStatus($('genStatus'), 'Generating…', true);
+  try {
+    const r = await api('POST', '/api/reseller/keys', { durationType: selectedDuration, count: parseInt($('count').value || '1', 10), note: $('note').value });
+    const box = $('newKeys'); box.innerHTML = '';
+    r.keys.forEach((k) => {
+      const b = document.createElement('button'); b.className = 'ghost'; b.style.textAlign = 'left';
+      b.textContent = k.key + '  •  ' + LABEL[k.durationType] + '  (tap to copy)';
+      b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(k.key); setStatus($('genStatus'), 'Copied ' + k.key, true); };
+      box.appendChild(b);
+    });
+    setStatus($('genStatus'), r.keys.length + ' key(s) generated. Credits left: ' + r.credits, true);
+    await refreshAll();
+  } catch (e) { setStatus($('genStatus'), e.message, false); }
+  $('genBtn').disabled = false;
+}
+async function changePass() {
+  $('passBtn').disabled = true; setStatus($('passStatus'), 'Updating…', true);
+  try { await api('POST', '/api/reseller/password', { current: $('curPass').value, next: $('newPass').value }); setStatus($('passStatus'), 'Password updated.', true); $('curPass').value = ''; $('newPass').value = ''; }
+  catch (e) { setStatus($('passStatus'), e.message, false); }
+  $('passBtn').disabled = false;
+}
+function show(which) {
+  ['Keys','Tx','Account'].forEach((k) => {
+    $('panel' + k).classList.toggle('hidden', k.toLowerCase() !== which.toLowerCase());
+    $('tab' + k).classList.toggle('active', k.toLowerCase() === which.toLowerCase());
+  });
+}
+$('loginBtn').onclick = login;
+$('password').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+$('logoutBtn').onclick = logout;
+$('genBtn').onclick = generate;
+$('passBtn').onclick = changePass;
+$('tabKeys').onclick = () => show('keys');
+$('tabTx').onclick = () => { loadTx().catch(() => {}); show('tx'); };
+$('tabAccount').onclick = () => show('account');
+(async function init() { if (token) { $('loginCard').classList.add('hidden'); $('app').classList.remove('hidden'); try { await refreshAll(); } catch (e) { logout(); } } })();
+</script>
+</body>
+</html>
