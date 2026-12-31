@@ -32,6 +32,7 @@ function defaultDb() {
       max: { title: 'Free Fire MAX', sections: { aim: [], hologram: [], skin: [] } }
     },
     ipas: { normal: null, max: null },
+    appUpdate: { enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null },
     resellers: [],
     transactions: [],
     pricing: { hourly: 2, weekly: 8, monthly: 20 },
@@ -56,6 +57,7 @@ function verifyPassword(pw, salt, hash) {
   } catch (e) { return false; }
 }
 function newId(prefix) { return prefix + '_' + crypto.randomBytes(6).toString('hex'); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 function publicReseller(r) {
   return {
     id: r.id, username: r.username, name: r.name || r.username, credits: r.credits || 0,
@@ -95,6 +97,7 @@ function loadDb() {
     }
     const srcIpas = raw.ipas && typeof raw.ipas === 'object' ? raw.ipas : {};
     base.ipas = { normal: srcIpas.normal || null, max: srcIpas.max || null };
+    base.appUpdate = Object.assign({ enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null }, raw.appUpdate && typeof raw.appUpdate === 'object' ? raw.appUpdate : {});
     base.resellers = Array.isArray(raw.resellers) ? raw.resellers : [];
     base.transactions = Array.isArray(raw.transactions) ? raw.transactions : [];
     base.pricing = Object.assign({ hourly: 2, weekly: 8, monthly: 20 }, raw.pricing && typeof raw.pricing === 'object' ? raw.pricing : {});
@@ -215,6 +218,22 @@ async function handle(req, res, url) {
       }
     }
     return sendJson(res, 200, { ipas: out, updatedAt: db.updatedAt });
+  }
+
+  if (pathname === '/api/v1/app-update' && method === 'GET') {
+    const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost');
+    const base = proto + '://' + host;
+    const au = db.appUpdate || {};
+    let url = au.url || '';
+    if (!url) {
+      const ipa = db.ipas && (db.ipas.normal || db.ipas.max);
+      if (ipa) url = base + '/download/ipa/' + (db.ipas.normal ? 'normal' : 'max');
+    }
+    return sendJson(res, 200, {
+      enabled: !!au.enabled, version: au.version || '', build: Number(au.build) || 0,
+      required: !!au.required, notes: au.notes || '', url, updatedAt: au.updatedAt || null
+    });
   }
 
   if (pathname.startsWith('/download/ipa/') && method === 'GET') {
@@ -568,6 +587,23 @@ async function handle(req, res, url) {
     }
     if (pathname === '/api/admin/ipas' && method === 'GET') {
       return sendJson(res, 200, { ipas: db.ipas || {} });
+    }
+    if (pathname === '/api/admin/app-update' && method === 'GET') {
+      return sendJson(res, 200, { appUpdate: db.appUpdate || {} });
+    }
+    if (pathname === '/api/admin/app-update' && method === 'PUT') {
+      const body = await readJson(req);
+      db.appUpdate = {
+        enabled: !!body.enabled,
+        version: String(body.version || '').slice(0, 20),
+        build: Math.max(0, parseInt(body.build || 0, 10) || 0),
+        required: !!body.required,
+        notes: String(body.notes || '').slice(0, 300),
+        url: String(body.url || '').slice(0, 400),
+        updatedAt: nowIso()
+      };
+      saveDb();
+      return sendJson(res, 200, { ok: true, appUpdate: db.appUpdate });
     }
     let im = /^\/api\/admin\/ipas\/(normal|max)$/.exec(pathname);
     if (im && method === 'POST') {
