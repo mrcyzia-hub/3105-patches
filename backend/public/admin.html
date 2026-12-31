@@ -140,6 +140,22 @@
         <div class="status" id="ipaStatus_max"></div>
       </div>
       <div class="card">
+        <h2><span class="dot"></span> App Update (live in app)</h2>
+        <div class="row">
+          <div><label>Enabled</label><select id="auEnabled"><option value="1">Yes</option><option value="0">No</option></select></div>
+          <div><label>Version</label><input id="auVersion" placeholder="2.1"></div>
+          <div><label>Build number</label><input id="auBuild" type="number" min="0" value="8"></div>
+          <div><label>Required</label><select id="auRequired"><option value="0">Optional</option><option value="1">Required</option></select></div>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <div><label>Notes</label><input id="auNotes" placeholder="What's new in this update"></div>
+          <div><label>Download URL (empty = hosted IPA)</label><input id="auUrl" placeholder="https://.../download/ipa/normal"></div>
+          <div style="flex:0 0 auto;"><button id="saveAuBtn">Save Update</button></div>
+        </div>
+        <div class="status" id="auStatus"></div>
+        <div class="hint">The app checks this on every launch. If the published build number is higher than the installed app's build, users see an update alert with a download button.</div>
+      </div>
+      <div class="card">
         <h2><span class="dot"></span> Public Download Page</h2>
         <p class="hint">Users can download both IPAs from the public page: <code>/</code> (e.g. <code>https://your-domain.com/</code>). App API: <code>/api/v1/ipas</code>. Large files are streamed and support resume (HTTP Range).</p>
       </div>
@@ -363,6 +379,23 @@ function renderIpas() {
 }
 async function loadIpas() {
   try { const r = await api('GET', '/api/admin/ipas'); ipaCache = r.ipas || {}; renderIpas(); } catch (e) { setStatus($('ipaStatus_normal'), e.message, false); }
+  loadAppUpdate();
+}
+async function loadAppUpdate() {
+  try {
+    const r = await api('GET', '/api/admin/app-update'); const au = r.appUpdate || {};
+    $('auEnabled').value = au.enabled ? '1' : '0'; $('auVersion').value = au.version || ''; $('auBuild').value = au.build || 0;
+    $('auRequired').value = au.required ? '1' : '0'; $('auNotes').value = au.notes || ''; $('auUrl').value = au.url || '';
+  } catch (e) { setStatus($('auStatus'), e.message, false); }
+}
+async function saveAppUpdate() {
+  try {
+    await api('PUT', '/api/admin/app-update', {
+      enabled: $('auEnabled').value === '1', version: $('auVersion').value.trim(), build: parseInt($('auBuild').value || '0', 10),
+      required: $('auRequired').value === '1', notes: $('auNotes').value.trim(), url: $('auUrl').value.trim()
+    });
+    setStatus($('auStatus'), 'App update saved. Users see it on next launch.', true);
+  } catch (e) { setStatus($('auStatus'), e.message, false); }
 }
 async function uploadIpa(game) {
   const fileInput = $('ipaFile_' + game); const file = fileInput.files && fileInput.files[0];
@@ -479,6 +512,7 @@ $('tabContent').onclick = () => showPanel('content');
 $('tabIpas').onclick = () => showPanel('ipas');
 $('tabResellers').onclick = () => showPanel('resellers');
 $('savePricingBtn').onclick = savePricing;
+$('saveAuBtn').onclick = saveAppUpdate;
 $('createResellerBtn').onclick = createReseller;
 $('genBtn').onclick = generateKeys;
 $('saveFeatureBtn').onclick = saveFeature;
