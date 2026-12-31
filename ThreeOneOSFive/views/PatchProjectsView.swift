@@ -87,21 +87,11 @@ enum PanelTab: String, CaseIterable, Identifiable {
 /// ON/OFF switches, and a 4-tab bottom bar.
 struct PatchProjectsView: View {
     @Environment(\.appLanguage) private var language
-    @EnvironmentObject private var draftCoordinator: PatchDraftCoordinator
     @EnvironmentObject private var store: PatchProjectStore
     @StateObject private var remote = RemotePatchService.shared
     @State private var selectedGame: GameChoice = .freeFireNormal
     @State private var selectedTab: PanelTab = .aim
-    @State private var showCreate = false
-    @State private var showImporter = false
-
-    init() {
-#if targetEnvironment(simulator)
-        _showCreate = State(
-            initialValue: ProcessInfo.processInfo.arguments.contains("--simulate-patch-editor")
-        )
-#endif
-    }
+    @State private var showDeveloperInfo = false
 
     private func remotePatches(in category: String, for game: GameChoice) -> [RemotePatch] {
         remote.patches.filter {
@@ -142,37 +132,7 @@ struct PatchProjectsView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { tabBar }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button {
-                            showCreate = true
-                        } label: {
-                            Label(language.text("patch.new"), systemImage: "doc.badge.plus")
-                        }
-                        Button {
-                            showImporter = true
-                        } label: {
-                            Label(language.text("patch.import"), systemImage: "square.and.arrow.down")
-                        }
-                        Button {
-                            Task { await remote.refresh() }
-                        } label: {
-                            Label("Refresh", systemImage: "arrow.clockwise")
-                        }
-                    } label: {
-                        if store.isBusy || remote.isLoading {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "arrow.clockwise.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(AppTheme.accent)
-                        }
-                    }
-                    .accessibilityLabel(Text("Refresh or import patch"))
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .task {
                 await remote.refresh()
                 // Live sync: poll the backend so dashboard changes appear automatically.
@@ -182,21 +142,10 @@ struct PatchProjectsView: View {
                     await remote.refresh()
                 }
             }
-            .sheet(isPresented: $showImporter) { importerSheet }
-            .sheet(isPresented: $showCreate) { editorSheet }
-            .sheet(item: $draftCoordinator.request) { request in
-                PatchProjectEditorView(
-                    existingProject: nil,
-                    passwordIsProtected: false,
-                    initialDraft: request.draft
-                ) { project, password in
-                    store.create(project: project, password: password)
-                    draftCoordinator.clear()
-                }
-            }
-            .onAppear { consumeExternalImport() }
-            .onChange(of: draftCoordinator.importRequest?.id) { _ in
-                consumeExternalImport()
+            .alert("Developer Version", isPresented: $showDeveloperInfo) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("MRCY External — Official Build\nDeveloper: MRCY\nVersion 2.0 • Dual Purpose Panel\nManaged through the official Admin Dashboard.")
             }
         }
     }
@@ -204,19 +153,34 @@ struct PatchProjectsView: View {
     // MARK: - Header
 
     private var wordmark: some View {
-        VStack(spacing: 0) {
-            Text("MRCY")
-                .font(.system(size: 46, weight: .black, design: .rounded))
-                .italic()
-                .kerning(2)
-                .foregroundStyle(AppTheme.metalGradient)
-                .shadow(color: AppTheme.accent.opacity(0.45), radius: 12)
-            Text("EXTERNAL")
-                .font(.system(size: 30, weight: .black, design: .rounded))
-                .italic()
-                .kerning(6)
-                .foregroundStyle(AppTheme.brandGradient)
-                .shadow(color: AppTheme.accent.opacity(0.8), radius: 10)
+        VStack(spacing: 8) {
+            HStack(spacing: 14) {
+                MRCYBrandLogo(size: 64)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("MRCY")
+                        .font(.system(size: 42, weight: .black, design: .rounded))
+                        .italic()
+                        .kerning(2)
+                        .foregroundStyle(AppTheme.metalGradient)
+                        .shadow(color: AppTheme.accent.opacity(0.45), radius: 12)
+                    Text("EXTERNAL")
+                        .font(.system(size: 24, weight: .black, design: .rounded))
+                        .italic()
+                        .kerning(5.5)
+                        .foregroundStyle(AppTheme.brandGradient)
+                        .shadow(color: AppTheme.accent.opacity(0.8), radius: 10)
+                }
+            }
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        colors: [Color.clear, AppTheme.accent.opacity(0.55), Color.clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(height: 1)
+                .padding(.horizontal, 34)
         }
         .padding(.top, 2)
         .accessibilityElement(children: .combine)
@@ -226,39 +190,77 @@ struct PatchProjectsView: View {
     // MARK: - Game toggle (FF Normal / FF Max)
 
     private var gameToggle: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             ForEach(GameChoice.allCases) { game in
                 let selected = game == selectedGame
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        selectedGame = game
-                    }
+                    selectedGame = game
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: game.symbol)
-                            .font(.system(size: 15, weight: .heavy))
+                            .font(.system(size: 15, weight: .black))
+                            .foregroundStyle(selected ? Color.black.opacity(0.85) : AppTheme.accent)
                         Text(game.shortTitle)
-                            .font(.system(size: 17, weight: .heavy, design: .rounded))
+                            .font(.system(size: 16, weight: .heavy, design: .rounded))
+                            .kerning(0.6)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                     }
-                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.82))
+                    .foregroundStyle(selected ? Color.black.opacity(0.9) : Color.white.opacity(0.88))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 52)
+                    .frame(height: 54)
                     .background(
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
-                            .fill(selected ? AnyShapeStyle(AppTheme.pillGradient) : AnyShapeStyle(AppTheme.cardFill))
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(
+                                    selected
+                                        ? AnyShapeStyle(
+                                            LinearGradient(
+                                                colors: [
+                                                    Color(red: 0.96, green: 0.96, blue: 0.98),
+                                                    Color(red: 0.72, green: 0.72, blue: 0.76)
+                                                ],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            )
+                                        )
+                                        : AnyShapeStyle(
+                                            LinearGradient(
+                                                colors: [
+                                                    Color(red: 0.15, green: 0.15, blue: 0.165),
+                                                    Color(red: 0.075, green: 0.075, blue: 0.085)
+                                                ],
+                                                startPoint: .top,
+                                                endPoint: .bottom
+                                            )
+                                        )
+                                )
+                            if selected {
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(0.55), Color.clear],
+                                            startPoint: .top,
+                                            endPoint: .center
+                                        )
+                                    )
+                            }
+                        }
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(
-                                selected
-                                    ? Color(red: 1.0, green: 0.60, blue: 0.55).opacity(0.95)
-                                    : AppTheme.accent.opacity(0.45),
-                                lineWidth: selected ? 2 : 1.2
+                                LinearGradient(
+                                    colors: selected
+                                        ? [Color.white, Color.white.opacity(0.55)]
+                                        : [Color.white.opacity(0.30), Color.white.opacity(0.08)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: selected ? 1.6 : 1.0
                             )
                     )
-                    .shadow(color: AppTheme.accent.opacity(selected ? 0.65 : 0.16), radius: selected ? 14 : 6, x: 0, y: 2)
+                    .shadow(color: Color.white.opacity(selected ? 0.22 : 0.05), radius: selected ? 14 : 5, x: 0, y: 3)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("\(game.shortTitle) features"))
@@ -266,7 +268,6 @@ struct PatchProjectsView: View {
             }
         }
     }
-
     // MARK: - Feature list for the selected game
 
     @ViewBuilder
@@ -331,47 +332,83 @@ struct PatchProjectsView: View {
     // MARK: - MORE (only the official WhatsApp channel)
 
     private var moreContent: some View {
-        Link(destination: AppLinks.whatsAppChannel) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill(Color.green.opacity(0.16))
-                    Circle().strokeBorder(Color.green.opacity(0.85), lineWidth: 1.5)
-                    Image(systemName: "bubble.left.and.bubble.right.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Color.green)
+        VStack(spacing: 10) {
+            Link(destination: AppLinks.whatsAppChannel) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle().fill(Color.white.opacity(0.08))
+                        Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1.3)
+                        Image(systemName: "bubble.left.and.bubble.right.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                    .frame(width: 48, height: 48)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("OFFICIAL GROUP")
+                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            .kerning(1.0)
+                            .foregroundStyle(AppTheme.accentSecondary)
+                        Text("WhatsApp Official Group")
+                            .font(.system(size: 16, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text("Tap to join the official group")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text("JOIN")
+                        .font(.system(size: 12, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.black.opacity(0.85))
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background(
+                            LinearGradient(
+                                colors: [Color(red: 0.96, green: 0.96, blue: 0.98), Color(red: 0.72, green: 0.72, blue: 0.76)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            in: Capsule()
+                        )
                 }
-                .frame(width: 48, height: 48)
-                .shadow(color: Color.green.opacity(0.45), radius: 8)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("OFFICIAL WHATSAPP CHANNEL")
-                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                        .kerning(1.0)
-                        .foregroundStyle(AppTheme.accent)
-                    Text("MRCY External")
-                        .font(.system(size: 16, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("Tap to join the official channel")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 4)
-
-                Text("JOIN")
-                    .font(.system(size: 12, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(height: 32)
-                    .background(AppTheme.pillGradient, in: Capsule())
-                    .shadow(color: AppTheme.accent.opacity(0.5), radius: 6, x: 0, y: 2)
+                .appCard(padding: 12)
             }
-            .appCard(padding: 12)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("Official WhatsApp Channel — tap to join"))
-    }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Official WhatsApp Group — tap to join"))
 
+            Button {
+                showDeveloperInfo = true
+            } label: {
+                HStack(spacing: 12) {
+                    AppRowIcon(systemName: "hammer.fill", symbolSize: 19, frameSize: 48)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("DEVELOPER")
+                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            .kerning(1.0)
+                            .foregroundStyle(AppTheme.accentSecondary)
+                        Text("Developer Version")
+                            .font(.system(size: 16, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text("MRCY External — Official Build • v2.0")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .heavy))
+                        .foregroundStyle(AppTheme.accent.opacity(0.8))
+                }
+                .appCard(padding: 12)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Developer Version"))
+        }
+    }
     // MARK: - Bottom tab bar
 
     private var tabBar: some View {
@@ -417,7 +454,7 @@ struct PatchProjectsView: View {
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .fill(Color(red: 0.065, green: 0.035, blue: 0.04).opacity(0.97))
+                .fill(Color(red: 0.10, green: 0.10, blue: 0.115).opacity(0.97))
                 .overlay(
                     RoundedRectangle(cornerRadius: 28, style: .continuous)
                         .strokeBorder(AppTheme.accent.opacity(0.42), lineWidth: 1.2)
@@ -429,38 +466,6 @@ struct PatchProjectsView: View {
         .padding(.bottom, 2)
     }
 
-    // MARK: - Sheets
-
-    private var importerSheet: some View {
-        FileDocumentPicker(
-            allowedContentTypes: PatchPackagePickerPolicy.allowedContentTypes,
-            copiesSelectedDocument: PatchPackagePickerPolicy.copiesSelectedDocument,
-            allowsMultipleSelection: false,
-            onSelection: { result in
-                showImporter = false
-                if case .success(let urls) = result, let url = urls.first {
-                    store.importPackage(at: url)
-                }
-            },
-            onCancel: { showImporter = false }
-        )
-        .ignoresSafeArea()
-    }
-
-    private var editorSheet: some View {
-        PatchProjectEditorView(
-            existingProject: nil,
-            passwordIsProtected: false
-        ) { project, password in
-            store.create(project: project, password: password)
-        }
-    }
-
-    private func consumeExternalImport() {
-        guard let request = draftCoordinator.importRequest else { return }
-        draftCoordinator.clearImport()
-        store.importPackage(from: request.source)
-    }
 }
 
 // MARK: - Unified feature row (remote or local)
@@ -814,17 +819,17 @@ struct MercySwitchStyle: ToggleStyle {
                 Capsule()
                     .fill(
                         configuration.isOn
-                            ? AnyShapeStyle(AppTheme.pillGradient)
-                            : AnyShapeStyle(Color(red: 0.11, green: 0.08, blue: 0.08))
+                            ? AnyShapeStyle(Color(red: 0.36, green: 0.36, blue: 0.40))
+                            : AnyShapeStyle(Color(red: 0.17, green: 0.17, blue: 0.19))
                     )
                     .overlay(
                         Capsule().strokeBorder(
-                            configuration.isOn ? Color(red: 1.0, green: 0.55, blue: 0.5).opacity(0.9) : AppTheme.accent.opacity(0.45),
+                            configuration.isOn ? Color.white.opacity(0.45) : AppTheme.accent.opacity(0.45),
                             lineWidth: 1.2
                         )
                     )
                     .frame(width: 56, height: 30)
-                    .shadow(color: AppTheme.accent.opacity(configuration.isOn ? 0.55 : 0.15), radius: 7)
+                    .shadow(color: Color.white.opacity(configuration.isOn ? 0.20 : 0.06), radius: 7)
 
                 Circle()
                     .fill(Color.white)
