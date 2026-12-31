@@ -2,6 +2,13 @@
  * MRCY External — Backend (Admin Dashboard + License Key System + Remote Content)
  * Zero npm dependencies. Run:  node server.js   (default http://localhost:8787)
  * Admin panel:  http://localhost:8787/admin   (default password: mrcy-admin)
+ *
+ * Two independent panels / editions:
+ *   /e/3105/...  -> IPA 3105 panel (files, keys, resellers, updates for 3105)
+ *   /e/3106/...  -> IPA 3106 panel (files, keys, resellers, updates for 3106)
+ * Legacy paths without /e/<edition> use the "3106" edition so existing
+ * 3106 builds keep working. Every edition owns its own keys, sessions, content, IPAs,
+ * app-update settings, resellers, transactions and pricing.
  */
 const http = require('http');
 const fs = require('fs');
@@ -10,12 +17,22 @@ const crypto = require('crypto');
 
 const PORT = parseInt(process.env.PORT || '8787', 10);
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'mrcy-admin';
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.MRCY_DATA_DIR ? path.resolve(process.env.MRCY_DATA_DIR) : path.join(__dirname, 'data');
 const FILES_DIR = path.join(DATA_DIR, 'files');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const GAMES = ['normal', 'max'];
 const SECTIONS = ['aim', 'hologram', 'skin'];
+const EDITIONS = ['3105', '3106'];
+const DEFAULT_EDITION = '3106';
+const EDITION_LABELS = {
+  '3105': 'IPA 3105',
+  '3106': 'IPA 3106'
+};
+const EDITION_HINTS = {
+  '3105': '3105 panel — content, keys, resellers, IPA and updates for the 3105 IPA',
+  '3106': '3106 panel — content, keys, resellers, IPA and updates for the 3106 IPA'
+};
 const MAX_BODY = 80 * 1024 * 1024;
 
 fs.mkdirSync(FILES_DIR, { recursive: true });
@@ -23,19 +40,25 @@ const adminTokens = new Map();
 const resellerTokens = new Map();
 
 function nowIso() { return new Date().toISOString(); }
-function defaultDb() {
+function defaultEdition() {
   return {
-    keys: [],
-    sessions: [],
     games: {
       normal: { title: 'Free Fire Normal', sections: { aim: [], hologram: [], skin: [] } },
       max: { title: 'Free Fire MAX', sections: { aim: [], hologram: [], skin: [] } }
     },
     ipas: { normal: null, max: null },
     appUpdate: { enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null },
+    keys: [],
+    sessions: [],
     resellers: [],
     transactions: [],
     pricing: { hourly: 2, weekly: 8, monthly: 20 },
+    updatedAt: nowIso()
+  };
+}
+function defaultDb() {
+  return {
+    editions: { '3105': defaultEdition(), '3106': defaultEdition() },
     updatedAt: nowIso()
   };
 }
@@ -66,46 +89,64 @@ function publicReseller(r) {
     createdAt: r.createdAt, keysGenerated: r.keysGenerated || 0
   };
 }
-function recordTx(resellerId, type, amount, balanceAfter, note, actor) {
+function recordTx(ed, resellerId, type, amount, balanceAfter, note, actor) {
   const tx = { id: newId('tx'), resellerId, type, amount, balanceAfter, note: note || '', actor: actor || 'admin', createdAt: nowIso() };
-  db.transactions.unshift(tx);
-  if (db.transactions.length > 5000) db.transactions.length = 5000;
+  ed.transactions.unshift(tx);
+  if (ed.transactions.length > 5000) ed.transactions.length = 5000;
   return tx;
 }
+
+function normalizeEdition(src) {
+  const base = defaultEdition();
+  src = src && typeof src === 'object' ? src : {};
+  base.keys = Array.isArray(src.keys) ? src.keys : [];
+  base.sessions = Array.isArray(src.sessions) ? src.sessions : [];
+  for (const g of GAMES) {
+    const gsrc = src.games && src.games[g] ? src.games[g] : {};
+    base.games[g].title = gsrc.title || base.games[g].title;
+    for (const s of SECTIONS) {
+      const list = gsrc.sections && Array.isArray(gsrc.sections[s]) ? gsrc.sections[s] : [];
+      base.games[g].sections[s] = list.filter((f) => f && typeof f === 'object').map((f) => ({
+        id: String(f.id || ('f_' + crypto.randomBytes(5).toString('hex'))),
+        name: String(f.name || 'Unnamed'),
+        subtitle: String(f.subtitle || ''),
+        icon: String(f.icon || ''),
+        fileName: String(f.fileName || ''),
+        size: Number(f.size || 0),
+        enabled: f.enabled !== false,
+        updatedAt: f.updatedAt || nowIso()
+      }));
+    }
+  }
+  const srcIpas = src.ipas && typeof src.ipas === 'object' ? src.ipas : {};
+  base.ipas = { normal: srcIpas.normal || null, max: srcIpas.max || null };
+  base.appUpdate = Object.assign({ enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null }, src.appUpdate && typeof src.appUpdate === 'object' ? src.appUpdate : {});
+  base.resellers = Array.isArray(src.resellers) ? src.resellers : [];
+  base.transactions = Array.isArray(src.transactions) ? src.transactions : [];
+  base.pricing = Object.assign({ hourly: 2, weekly: 8, monthly: 20 }, src.pricing && typeof src.pricing === 'object' ? src.pricing : {});
+  base.updatedAt = src.updatedAt || nowIso();
+  return base;
+}
+
 function loadDb() {
   try {
     const raw = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-    const base = defaultDb();
-    base.keys = Array.isArray(raw.keys) ? raw.keys : [];
-    base.sessions = Array.isArray(raw.sessions) ? raw.sessions : [];
-    for (const g of GAMES) {
-      const src = raw.games && raw.games[g] ? raw.games[g] : {};
-      base.games[g].title = src.title || base.games[g].title;
-      for (const s of SECTIONS) {
-        const list = src.sections && Array.isArray(src.sections[s]) ? src.sections[s] : [];
-        base.games[g].sections[s] = list.filter((f) => f && typeof f === 'object').map((f) => ({
-          id: String(f.id || ('f_' + crypto.randomBytes(5).toString('hex'))),
-          name: String(f.name || 'Unnamed'),
-          subtitle: String(f.subtitle || ''),
-          icon: String(f.icon || ''),
-          fileName: String(f.fileName || ''),
-          size: Number(f.size || 0),
-          enabled: f.enabled !== false,
-          updatedAt: f.updatedAt || nowIso()
-        }));
-      }
+    const out = defaultDb();
+    if (raw && raw.editions && typeof raw.editions === 'object') {
+      for (const e of EDITIONS) out.editions[e] = normalizeEdition(raw.editions[e]);
+    } else {
+      // Legacy single-panel database -> 3106 panel. Existing 3106 builds
+      // (which call the un-prefixed API) keep working against 3106.
+      out.editions['3106'] = normalizeEdition(raw);
+      out.editions['3105'] = defaultEdition();
     }
-    const srcIpas = raw.ipas && typeof raw.ipas === 'object' ? raw.ipas : {};
-    base.ipas = { normal: srcIpas.normal || null, max: srcIpas.max || null };
-    base.appUpdate = Object.assign({ enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null }, raw.appUpdate && typeof raw.appUpdate === 'object' ? raw.appUpdate : {});
-    base.resellers = Array.isArray(raw.resellers) ? raw.resellers : [];
-    base.transactions = Array.isArray(raw.transactions) ? raw.transactions : [];
-    base.pricing = Object.assign({ hourly: 2, weekly: 8, monthly: 20 }, raw.pricing && typeof raw.pricing === 'object' ? raw.pricing : {});
-    base.updatedAt = raw.updatedAt || nowIso();
-    return base;
+    out.updatedAt = (raw && raw.updatedAt) || nowIso();
+    // Persist the upgraded shape immediately so both panels exist on disk.
+    fs.writeFileSync(DB_FILE, JSON.stringify(out, null, 2));
+    return out;
   } catch (e) {
     const d = defaultDb();
-    fs.writeFileSync(DB_FILE, JSON.stringify(d, null, 2));
+    try { fs.writeFileSync(DB_FILE, JSON.stringify(d, null, 2)); } catch (err) {}
     return d;
   }
 }
@@ -173,72 +214,98 @@ function requireAdmin(req, res) {
   if (!exp || exp < Date.now()) { sendJson(res, 401, { error: 'Admin login required.' }); return false; }
   return true;
 }
-function findFeature(id) {
+function findFeature(ed, id) {
   for (const g of GAMES) for (const s of SECTIONS) {
-    const list = db.games[g].sections[s];
+    const list = ed.games[g].sections[s];
     const idx = list.findIndex((f) => f.id === id);
     if (idx >= 0) return { game: g, section: s, list, idx, feature: list[idx] };
   }
   return null;
 }
-function publicContent() {
-  const out = { updatedAt: db.updatedAt, games: {} };
+function publicContent(ed) {
+  const out = { updatedAt: ed.updatedAt || db.updatedAt, games: {} };
   for (const g of GAMES) {
     const sections = {};
     for (const s of SECTIONS) {
-      sections[s] = db.games[g].sections[s]
+      sections[s] = ed.games[g].sections[s]
         .filter((f) => f.enabled !== false && f.fileName)
         .map((f) => ({
           id: f.id, name: f.name, subtitle: f.subtitle || '', icon: f.icon || '',
           section: s, category: s, game: g, fileName: f.fileName, size: f.size || 0, updatedAt: f.updatedAt
         }));
     }
-    out.games[g] = { title: db.games[g].title, sections };
+    out.games[g] = { title: ed.games[g].title, sections };
   }
   return out;
 }
+function baseURL(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost');
+  return proto + '://' + host;
+}
+function featureStoredName(edition, id, rawName) {
+  let name = String(rawName || '').trim() || 'feature.3105';
+  const ext = /\.310[56]$/i.test(name) ? name.slice(name.lastIndexOf('.')) : '.3105';
+  const stem = name.replace(/\.[^.]*$/, '');
+  return safeFileName(edition + '-' + id + '-' + stem) .replace(/\.310[56]$/i, '') + ext.toLowerCase();
+}
+function ipaStoredName(edition, game, rawName) {
+  let name = safeFileName(decodeURIComponent(rawName || ('MRCY-' + edition + '-' + game + '.ipa')));
+  if (!/\.ipa$/i.test(name)) name += '.ipa';
+  return safeFileName(edition + '-' + game + '-' + name.replace(/^((3105|3106)-(normal|max)-)+/i, ''));
+}
 
 async function handle(req, res, url) {
-  const pathname = url.pathname;
+  let pathname = url.pathname;
   const method = req.method;
+  let edition = DEFAULT_EDITION;
+  const em = /^\/e\/(3105|3106)(\/.*)?$/.exec(pathname);
+  if (em) {
+    edition = em[1];
+    pathname = em[2] || '/';
+  } else {
+    const q = url.searchParams.get('edition');
+    if (q === '3105' || q === '3106') edition = q;
+  }
+  const ed = db.editions[edition];
+  const editionPrefix = '/e/' + edition;
 
   // Public API
-  if (pathname === '/api/v1/health') return sendJson(res, 200, { ok: true, service: 'mrcy-external-backend', time: nowIso() });
+  if (pathname === '/api/v1/health') return sendJson(res, 200, { ok: true, service: 'mrcy-external-backend', edition, editions: EDITIONS, time: nowIso() });
 
   if (pathname === '/api/v1/content' && method === 'GET') {
-    return sendJson(res, 200, publicContent());
+    return sendJson(res, 200, publicContent(ed));
   }
 
   if (pathname === '/api/v1/ipas' && method === 'GET') {
     const out = {};
     for (const g of GAMES) {
-      const ipa = db.ipas && db.ipas[g];
+      const ipa = ed.ipas && ed.ipas[g];
       if (ipa && ipa.enabled !== false) {
-        out[g] = { game: g, version: ipa.version || '', notes: ipa.notes || '', fileName: ipa.fileName, size: ipa.size || 0, updatedAt: ipa.updatedAt, downloadUrl: `/download/ipa/${g}` };
+        out[g] = { game: g, edition, version: ipa.version || '', notes: ipa.notes || '', fileName: ipa.fileName, size: ipa.size || 0, updatedAt: ipa.updatedAt, downloadUrl: `${editionPrefix}/download/ipa/${g}` };
       }
     }
-    return sendJson(res, 200, { ipas: out, updatedAt: db.updatedAt });
+    return sendJson(res, 200, { edition, ipas: out, updatedAt: ed.updatedAt || db.updatedAt });
   }
 
   if (pathname === '/api/v1/app-update' && method === 'GET') {
-    const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost');
-    const base = proto + '://' + host;
-    const au = db.appUpdate || {};
+    const base = baseURL(req);
+    const au = ed.appUpdate || {};
     let url = au.url || '';
     if (!url) {
-      const ipa = db.ipas && (db.ipas.normal || db.ipas.max);
-      if (ipa) url = base + '/download/ipa/' + (db.ipas.normal ? 'normal' : 'max');
+      const ipa = ed.ipas && (ed.ipas.normal || ed.ipas.max);
+      if (ipa) url = base + editionPrefix + '/download/ipa/' + (ed.ipas.normal ? 'normal' : 'max');
     }
     return sendJson(res, 200, {
-      enabled: !!au.enabled, version: au.version || '', build: Number(au.build) || 0,
+      edition, enabled: !!au.enabled, version: au.version || '', build: Number(au.build) || 0,
       required: !!au.required, notes: au.notes || '', url, updatedAt: au.updatedAt || null
     });
   }
 
   if (pathname.startsWith('/download/ipa/') && method === 'GET') {
     const game = pathname.slice('/download/ipa/'.length).replace(/\/$/, '');
-    const ipa = db.ipas && db.ipas[game];
+    if (!GAMES.includes(game)) return sendJson(res, 404, { error: 'IPA not available' });
+    const ipa = ed.ipas && ed.ipas[game];
     if (!ipa || !ipa.fileName) return sendJson(res, 404, { error: 'IPA not available' });
     const target = path.join(FILES_DIR, safeFileName(ipa.fileName));
     if (!fs.existsSync(target)) return sendJson(res, 404, { error: 'IPA file missing' });
@@ -278,7 +345,7 @@ async function handle(req, res, url) {
     const key = normalizeKey(body.key);
     const deviceId = String(body.deviceId || '').trim();
     if (!key) return sendJson(res, 400, { error: 'License key is required.' });
-    const record = db.keys.find((k) => k.key === key);
+    const record = ed.keys.find((k) => k.key === key);
     if (!record) return sendJson(res, 404, { error: 'Invalid license key.' });
     const status = computeKeyStatus(record);
     if (status === 'disabled') return sendJson(res, 403, { error: 'This license key has been disabled.' });
@@ -294,19 +361,19 @@ async function handle(req, res, url) {
       record.deviceId = deviceId;
     }
     const token = crypto.randomBytes(24).toString('hex');
-    db.sessions.push({ token, key: record.key, deviceId: record.deviceId || '', expiresAt: record.expiresAt, createdAt: nowIso() });
-    db.sessions = db.sessions.filter((s) => new Date(s.expiresAt).getTime() > Date.now());
+    ed.sessions.push({ token, key: record.key, deviceId: record.deviceId || '', expiresAt: record.expiresAt, edition, createdAt: nowIso() });
+    ed.sessions = ed.sessions.filter((s) => new Date(s.expiresAt).getTime() > Date.now());
     saveDb();
-    return sendJson(res, 200, { ok: true, token, key: record.key, expiresAt: record.expiresAt, durationDays: record.durationDays });
+    return sendJson(res, 200, { ok: true, edition, token, key: record.key, expiresAt: record.expiresAt, durationDays: record.durationDays });
   }
 
   if (pathname === '/api/v1/licenses/verify' && method === 'POST') {
     const body = await readJson(req);
     const token = String(body.token || '');
     const deviceId = String(body.deviceId || '').trim();
-    const session = db.sessions.find((s) => s.token === token);
+    const session = ed.sessions.find((s) => s.token === token);
     if (!session) return sendJson(res, 401, { error: 'Session not found. Please activate again.' });
-    const record = db.keys.find((k) => k.key === session.key);
+    const record = ed.keys.find((k) => k.key === session.key);
     if (!record) return sendJson(res, 403, { error: 'License key no longer exists.' });
     const status = computeKeyStatus(record);
     if (status === 'disabled') return sendJson(res, 403, { error: 'This license key has been disabled.' });
@@ -316,36 +383,36 @@ async function handle(req, res, url) {
     }
     session.expiresAt = record.expiresAt;
     saveDb();
-    return sendJson(res, 200, { ok: true, key: record.key, expiresAt: record.expiresAt });
+    return sendJson(res, 200, { ok: true, edition, key: record.key, expiresAt: record.expiresAt });
   }
 
-  // Reseller login + reseller dashboard API
+  // Reseller login + reseller dashboard API (per edition)
   if (pathname === '/api/reseller/login' && method === 'POST') {
     const body = await readJson(req);
     const username = String(body.username || '').trim().toLowerCase();
     const pw = String(body.password || '');
-    const r = db.resellers.find((x) => String(x.username).toLowerCase() === username);
+    const r = ed.resellers.find((x) => String(x.username).toLowerCase() === username);
     if (!r || !verifyPassword(pw, r.salt, r.passwordHash)) return sendJson(res, 401, { error: 'Invalid username or password.' });
     if ((r.status || 'active') !== 'active') return sendJson(res, 403, { error: 'Your reseller account is disabled.' });
     const token = crypto.randomBytes(24).toString('hex');
-    resellerTokens.set(token, { id: r.id, exp: Date.now() + 12 * 3600 * 1000 });
-    return sendJson(res, 200, { ok: true, token, reseller: publicReseller(r), pricing: db.pricing });
+    resellerTokens.set(token, { id: r.id, edition, exp: Date.now() + 12 * 3600 * 1000 });
+    return sendJson(res, 200, { ok: true, edition, token, reseller: publicReseller(r), pricing: ed.pricing });
   }
 
   if (pathname.startsWith('/api/reseller/')) {
     const auth = req.headers['authorization'] || '';
     const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
     const session = resellerTokens.get(token);
-    if (!session || session.exp < Date.now()) return sendJson(res, 401, { error: 'Reseller login required.' });
-    const r = db.resellers.find((x) => x.id === session.id);
+    if (!session || session.exp < Date.now() || session.edition !== edition) return sendJson(res, 401, { error: 'Reseller login required.' });
+    const r = ed.resellers.find((x) => x.id === session.id);
     if (!r) return sendJson(res, 401, { error: 'Account not found.' });
     if ((r.status || 'active') !== 'active') return sendJson(res, 403, { error: 'Your reseller account is disabled.' });
 
     if (pathname === '/api/reseller/me' && method === 'GET') {
-      return sendJson(res, 200, { reseller: publicReseller(r), pricing: db.pricing });
+      return sendJson(res, 200, { edition, reseller: publicReseller(r), pricing: ed.pricing });
     }
     if (pathname === '/api/reseller/keys' && method === 'GET') {
-      const keys = db.keys.filter((k) => k.createdBy && k.createdBy.type === 'reseller' && k.createdBy.id === r.id).slice().reverse().map(publicKey);
+      const keys = ed.keys.filter((k) => k.createdBy && k.createdBy.type === 'reseller' && k.createdBy.id === r.id).slice().reverse().map(publicKey);
       return sendJson(res, 200, { keys });
     }
     if (pathname === '/api/reseller/keys' && method === 'POST') {
@@ -356,7 +423,7 @@ async function handle(req, res, url) {
       if (!allowed.includes(durationType)) return sendJson(res, 403, { error: 'This key type is not enabled for your account.' });
       const batchLimit = Math.max(1, Number(r.batchLimit) || 10);
       const count = Math.min(batchLimit, Math.max(1, parseInt(body.count || 1, 10) || 1));
-      const price = Math.max(0, Number(db.pricing[durationType]) || 0);
+      const price = Math.max(0, Number(ed.pricing[durationType]) || 0);
       const total = price * count;
       if ((r.credits || 0) < total) return sendJson(res, 402, { error: 'Not enough credits. Need ' + total + ', available ' + (r.credits || 0) + '.' });
       r.credits = (r.credits || 0) - total;
@@ -365,22 +432,22 @@ async function handle(req, res, url) {
       const created = [];
       for (let i = 0; i < count; i++) {
         let key = generateKey();
-        while (db.keys.some((k) => k.key === key)) key = generateKey();
+        while (ed.keys.some((k) => k.key === key)) key = generateKey();
         const rec = {
-          key, status: 'active', durationType,
+          key, status: 'active', durationType, edition,
           durationDays: durationType === 'hourly' ? 1 : durationType === 'weekly' ? 7 : 30,
           note: String(body.note || '').slice(0, 80), createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
           createdBy: { type: 'reseller', id: r.id, name: r.name || r.username }
         };
-        db.keys.push(rec);
+        ed.keys.push(rec);
         created.push(publicKey(rec));
       }
-      recordTx(r.id, 'key_generate', -total, r.credits, count + ' x ' + durationType + ' key(s) generated', 'reseller:' + r.username);
+      recordTx(ed, r.id, 'key_generate', -total, r.credits, count + ' x ' + durationType + ' key(s) generated', 'reseller:' + r.username);
       saveDb();
-      return sendJson(res, 200, { ok: true, keys: created, credits: r.credits, pricing: db.pricing });
+      return sendJson(res, 200, { ok: true, keys: created, credits: r.credits, pricing: ed.pricing });
     }
     if (pathname === '/api/reseller/transactions' && method === 'GET') {
-      const list = db.transactions.filter((t) => t.resellerId === r.id).slice(0, 200);
+      const list = ed.transactions.filter((t) => t.resellerId === r.id).slice(0, 200);
       return sendJson(res, 200, { transactions: list });
     }
     if (pathname === '/api/reseller/password' && method === 'POST') {
@@ -396,7 +463,7 @@ async function handle(req, res, url) {
     return sendJson(res, 404, { error: 'Not found' });
   }
 
-  // Admin login
+  // Admin login (global for both panels)
   if (pathname === '/api/admin/login' && method === 'POST') {
     const body = await readJson(req);
     if (String(body.password || '') !== ADMIN_PASSWORD) return sendJson(res, 401, { error: 'Wrong admin password.' });
@@ -405,12 +472,12 @@ async function handle(req, res, url) {
     return sendJson(res, 200, { ok: true, token });
   }
 
-  // Admin API
+  // Admin API (edition scoped)
   if (pathname.startsWith('/api/admin/')) {
     if (!requireAdmin(req, res)) return;
 
     if (pathname === '/api/admin/keys' && method === 'GET') {
-      return sendJson(res, 200, { keys: db.keys.slice().reverse().map(publicKey) });
+      return sendJson(res, 200, { edition, keys: ed.keys.slice().reverse().map(publicKey) });
     }
     if (pathname === '/api/admin/keys' && method === 'POST') {
       const body = await readJson(req);
@@ -421,25 +488,25 @@ async function handle(req, res, url) {
       const created = [];
       for (let i = 0; i < count; i++) {
         let key = generateKey();
-        while (db.keys.some((k) => k.key === key)) key = generateKey();
-        const rec = { key, status: 'active', durationDays, durationType: dtype, note, createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null, createdBy: { type: 'admin', id: 'admin', name: 'Admin' } };
-        db.keys.push(rec);
+        while (ed.keys.some((k) => k.key === key)) key = generateKey();
+        const rec = { key, status: 'active', durationDays, durationType: dtype, edition, note, createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null, createdBy: { type: 'admin', id: 'admin', name: 'Admin' } };
+        ed.keys.push(rec);
         created.push(publicKey(rec));
       }
       saveDb();
-      return sendJson(res, 200, { ok: true, keys: created });
+      return sendJson(res, 200, { ok: true, edition, keys: created });
     }
 
     // ---- Reseller management (admin only) ----
     if (pathname === '/api/admin/resellers' && method === 'GET') {
-      return sendJson(res, 200, { resellers: db.resellers.map(publicReseller), pricing: db.pricing });
+      return sendJson(res, 200, { edition, resellers: ed.resellers.map(publicReseller), pricing: ed.pricing });
     }
     if (pathname === '/api/admin/resellers' && method === 'POST') {
       const body = await readJson(req);
       const username = String(body.username || '').trim().toLowerCase();
       const password = String(body.password || '');
       if (!/^[a-z0-9_.-]{3,32}$/.test(username)) return sendJson(res, 400, { error: 'Username must be 3-32 chars (a-z, 0-9, . _ -).' });
-      if (db.resellers.some((r) => String(r.username).toLowerCase() === username)) return sendJson(res, 400, { error: 'Username already exists.' });
+      if (ed.resellers.some((r) => String(r.username).toLowerCase() === username)) return sendJson(res, 400, { error: 'Username already exists.' });
       if (password.length < 6) return sendJson(res, 400, { error: 'Password must be at least 6 characters.' });
       const allowed = Array.isArray(body.allowedDurations) ? body.allowedDurations.filter((d) => DURATION_MS[d]) : ['hourly'];
       const credits = Math.max(0, Math.floor(Number(body.credits) || 0));
@@ -448,16 +515,17 @@ async function handle(req, res, url) {
         id: newId('rs'), username, name: String(body.name || username).slice(0, 60), salt: h.salt, passwordHash: h.hash,
         credits, usedCredits: 0, allowedDurations: allowed.length ? allowed : ['hourly'],
         batchLimit: Math.min(100, Math.max(1, parseInt(body.batchLimit || 10, 10) || 10)),
-        status: 'active', note: String(body.note || '').slice(0, 120), createdAt: nowIso(), keysGenerated: 0
+        status: 'active', note: String(body.note || '').slice(0, 120), createdAt: nowIso(), keysGenerated: 0,
+        edition
       };
-      db.resellers.push(r);
-      if (credits > 0) recordTx(r.id, 'credit_add', credits, credits, 'Initial credits', 'admin');
+      ed.resellers.push(r);
+      if (credits > 0) recordTx(ed, r.id, 'credit_add', credits, credits, 'Initial credits', 'admin');
       saveDb();
-      return sendJson(res, 200, { ok: true, reseller: publicReseller(r) });
+      return sendJson(res, 200, { ok: true, edition, reseller: publicReseller(r) });
     }
     let rm = /^\/api\/admin\/resellers\/([^/]+)$/.exec(pathname);
     if (rm && method === 'PUT') {
-      const r = db.resellers.find((x) => x.id === rm[1]);
+      const r = ed.resellers.find((x) => x.id === rm[1]);
       if (!r) return sendJson(res, 404, { error: 'Reseller not found.' });
       const body = await readJson(req);
       if (typeof body.name === 'string' && body.name.trim()) r.name = body.name.trim().slice(0, 60);
@@ -470,52 +538,52 @@ async function handle(req, res, url) {
       return sendJson(res, 200, { ok: true, reseller: publicReseller(r) });
     }
     if (rm && method === 'DELETE') {
-      const idx = db.resellers.findIndex((x) => x.id === rm[1]);
+      const idx = ed.resellers.findIndex((x) => x.id === rm[1]);
       if (idx < 0) return sendJson(res, 404, { error: 'Reseller not found.' });
-      db.resellers.splice(idx, 1);
-      for (const [tk, s] of resellerTokens) if (s.id === rm[1]) resellerTokens.delete(tk);
+      ed.resellers.splice(idx, 1);
+      for (const [tk, s] of resellerTokens) if (s.id === rm[1] && s.edition === edition) resellerTokens.delete(tk);
       saveDb();
       return sendJson(res, 200, { ok: true });
     }
     rm = /^\/api\/admin\/resellers\/([^/]+)\/credits$/.exec(pathname);
     if (rm && method === 'POST') {
-      const r = db.resellers.find((x) => x.id === rm[1]);
+      const r = ed.resellers.find((x) => x.id === rm[1]);
       if (!r) return sendJson(res, 404, { error: 'Reseller not found.' });
       const body = await readJson(req);
       const amount = Math.trunc(Number(body.amount));
       if (!amount || Number.isNaN(amount)) return sendJson(res, 400, { error: 'Enter a valid credit amount (+ to add, - to remove).' });
       if ((r.credits || 0) + amount < 0) return sendJson(res, 400, { error: 'Not enough credits to remove.' });
       r.credits = (r.credits || 0) + amount;
-      recordTx(r.id, amount > 0 ? 'credit_add' : 'credit_remove', amount, r.credits, String(body.note || '').slice(0, 120), 'admin');
+      recordTx(ed, r.id, amount > 0 ? 'credit_add' : 'credit_remove', amount, r.credits, String(body.note || '').slice(0, 120), 'admin');
       saveDb();
       return sendJson(res, 200, { ok: true, reseller: publicReseller(r) });
     }
-    if (pathname === '/api/admin/pricing' && method === 'GET') return sendJson(res, 200, { pricing: db.pricing });
+    if (pathname === '/api/admin/pricing' && method === 'GET') return sendJson(res, 200, { edition, pricing: ed.pricing });
     if (pathname === '/api/admin/pricing' && method === 'PUT') {
       const body = await readJson(req);
       for (const t of ['hourly', 'weekly', 'monthly']) {
         if (body[t] != null) {
           const v = Math.max(0, Math.floor(Number(body[t]) || 0));
-          db.pricing[t] = v;
+          ed.pricing[t] = v;
         }
       }
       saveDb();
-      return sendJson(res, 200, { ok: true, pricing: db.pricing });
+      return sendJson(res, 200, { ok: true, pricing: ed.pricing });
     }
     if (pathname === '/api/admin/transactions' && method === 'GET') {
-      return sendJson(res, 200, { transactions: db.transactions.slice(0, 300) });
+      return sendJson(res, 200, { edition, transactions: ed.transactions.slice(0, 300) });
     }
     let m = /^\/api\/admin\/keys\/([^/]+)\/(disable|enable|reset)$/.exec(pathname);
     if (m && method === 'POST') {
       const key = normalizeKey(decodeURIComponent(m[1]));
-      const record = db.keys.find((k) => k.key === key);
+      const record = ed.keys.find((k) => k.key === key);
       if (!record) return sendJson(res, 404, { error: 'Key not found.' });
       const action = m[2];
       if (action === 'disable') record.status = 'disabled';
       if (action === 'enable') record.status = 'active';
       if (action === 'reset') {
         record.activatedAt = null; record.expiresAt = null; record.deviceId = null;
-        db.sessions = db.sessions.filter((s) => s.key !== key);
+        ed.sessions = ed.sessions.filter((s) => s.key !== key);
       }
       saveDb();
       return sendJson(res, 200, { ok: true, key: publicKey(record) });
@@ -523,14 +591,14 @@ async function handle(req, res, url) {
     m = /^\/api\/admin\/keys\/([^/]+)$/.exec(pathname);
     if (m && method === 'DELETE') {
       const key = normalizeKey(decodeURIComponent(m[1]));
-      db.keys = db.keys.filter((k) => k.key !== key);
-      db.sessions = db.sessions.filter((s) => s.key !== key);
+      ed.keys = ed.keys.filter((k) => k.key !== key);
+      ed.sessions = ed.sessions.filter((s) => s.key !== key);
       saveDb();
       return sendJson(res, 200, { ok: true });
     }
 
     if (pathname === '/api/admin/content' && method === 'GET') {
-      return sendJson(res, 200, { games: db.games, sections: SECTIONS });
+      return sendJson(res, 200, { edition, games: ed.games, sections: SECTIONS, ipas: ed.ipas || {} });
     }
     if (pathname === '/api/admin/content/feature' && method === 'POST') {
       const body = await readJson(req);
@@ -539,28 +607,29 @@ async function handle(req, res, url) {
       if (!GAMES.includes(game) || !SECTIONS.includes(section)) return sendJson(res, 400, { error: 'Invalid game or section.' });
       const name = String(body.name || '').trim();
       if (!name) return sendJson(res, 400, { error: 'Feature name is required.' });
-      let fileName = body.fileName ? safeFileName(body.fileName) : '';
+      const id = 'f_' + crypto.randomBytes(6).toString('hex');
+      let fileName = body.fileName ? featureStoredName(edition, id, body.fileName) : '';
       let size = 0;
       if (body.fileBase64) {
         const buf = Buffer.from(String(body.fileBase64), 'base64');
-        if (!fileName) fileName = safeFileName(name) + '.3105';
+        if (!fileName) fileName = featureStoredName(edition, id, name + '.3105');
         fs.writeFileSync(path.join(FILES_DIR, fileName), buf);
         size = buf.length;
       }
       if (!fileName) return sendJson(res, 400, { error: 'Please upload a feature file.' });
       const feature = {
-        id: 'f_' + crypto.randomBytes(6).toString('hex'),
-        name, subtitle: String(body.subtitle || ''), icon: String(body.icon || ''),
+        id, name, subtitle: String(body.subtitle || ''), icon: String(body.icon || ''),
         fileName, size, enabled: body.enabled !== false, updatedAt: nowIso()
       };
-      db.games[game].sections[section].push(feature);
+      ed.games[game].sections[section].push(feature);
+      ed.updatedAt = nowIso();
       saveDb();
-      return sendJson(res, 200, { ok: true, feature, game, section });
+      return sendJson(res, 200, { ok: true, edition, feature, game, section });
     }
     m = /^\/api\/admin\/content\/feature\/([^/]+)$/.exec(pathname);
     if (m && method === 'PUT') {
       const body = await readJson(req);
-      const found = findFeature(decodeURIComponent(m[1]));
+      const found = findFeature(ed, decodeURIComponent(m[1]));
       if (!found) return sendJson(res, 404, { error: 'Feature not found.' });
       const f = found.feature;
       if (typeof body.name === 'string' && body.name.trim()) f.name = body.name.trim();
@@ -568,32 +637,34 @@ async function handle(req, res, url) {
       if (typeof body.icon === 'string') f.icon = body.icon;
       if (typeof body.enabled === 'boolean') f.enabled = body.enabled;
       if (body.fileBase64) {
-        const fileName = safeFileName(body.fileName || f.fileName || (f.name + '.3105'));
+        const fileName = featureStoredName(edition, f.id, body.fileName || f.fileName || (f.name + '.3105'));
         const buf = Buffer.from(String(body.fileBase64), 'base64');
         fs.writeFileSync(path.join(FILES_DIR, fileName), buf);
         f.fileName = fileName;
         f.size = buf.length;
       }
       f.updatedAt = nowIso();
+      ed.updatedAt = nowIso();
       saveDb();
-      return sendJson(res, 200, { ok: true, feature: f, game: found.game, section: found.section });
+      return sendJson(res, 200, { ok: true, edition, feature: f, game: found.game, section: found.section });
     }
     if (m && method === 'DELETE') {
-      const found = findFeature(decodeURIComponent(m[1]));
+      const found = findFeature(ed, decodeURIComponent(m[1]));
       if (!found) return sendJson(res, 404, { error: 'Feature not found.' });
       found.list.splice(found.idx, 1);
+      ed.updatedAt = nowIso();
       saveDb();
       return sendJson(res, 200, { ok: true });
     }
     if (pathname === '/api/admin/ipas' && method === 'GET') {
-      return sendJson(res, 200, { ipas: db.ipas || {} });
+      return sendJson(res, 200, { edition, ipas: ed.ipas || {} });
     }
     if (pathname === '/api/admin/app-update' && method === 'GET') {
-      return sendJson(res, 200, { appUpdate: db.appUpdate || {} });
+      return sendJson(res, 200, { edition, appUpdate: ed.appUpdate || {} });
     }
     if (pathname === '/api/admin/app-update' && method === 'PUT') {
       const body = await readJson(req);
-      db.appUpdate = {
+      ed.appUpdate = {
         enabled: !!body.enabled,
         version: String(body.version || '').slice(0, 20),
         build: Math.max(0, parseInt(body.build || 0, 10) || 0),
@@ -603,15 +674,14 @@ async function handle(req, res, url) {
         updatedAt: nowIso()
       };
       saveDb();
-      return sendJson(res, 200, { ok: true, appUpdate: db.appUpdate });
+      return sendJson(res, 200, { ok: true, edition, appUpdate: ed.appUpdate });
     }
     let im = /^\/api\/admin\/ipas\/(normal|max)$/.exec(pathname);
     if (im && method === 'POST') {
       const game = im[1];
       const version = String(url.searchParams.get('version') || '').slice(0, 30);
       const notes = String(url.searchParams.get('notes') || '').slice(0, 300);
-      let fileName = safeFileName(decodeURIComponent(url.searchParams.get('filename') || ('MRCY-' + game + '.ipa')));
-      if (!/\.ipa$/i.test(fileName)) fileName += '.ipa';
+      const fileName = ipaStoredName(edition, game, url.searchParams.get('filename') || ('MRCY-' + game + '.ipa'));
       const finalPath = path.join(FILES_DIR, fileName);
       const tmp = finalPath + '.part';
       await new Promise((resolve, reject) => {
@@ -623,14 +693,14 @@ async function handle(req, res, url) {
       });
       fs.renameSync(tmp, finalPath);
       const stat = fs.statSync(finalPath);
-      db.ipas[game] = { game, fileName, version, notes, size: stat.size, enabled: true, updatedAt: nowIso() };
+      ed.ipas[game] = { game, fileName, version, notes, size: stat.size, enabled: true, updatedAt: nowIso() };
       saveDb();
-      return sendJson(res, 200, { ok: true, ipa: db.ipas[game] });
+      return sendJson(res, 200, { ok: true, edition, ipa: ed.ipas[game] });
     }
     if (im && method === 'DELETE') {
-      db.ipas[im[1]] = null;
+      ed.ipas[im[1]] = null;
       saveDb();
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true, edition });
     }
 
     return sendJson(res, 404, { error: 'Not found' });
@@ -653,32 +723,37 @@ async function handle(req, res, url) {
     return;
   }
 
-  // Admin panel page
+  // Admin panel page (edition selected in the UI; /e/<edition>/admin opens it directly)
   if (method === 'GET' && (pathname === '/admin' || pathname === '/admin/' || pathname === '/admin.html')) {
     const page = fs.readFileSync(path.join(PUBLIC_DIR, 'admin.html'));
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': page.length, 'Cache-Control': 'no-store' });
     res.end(page);
     return;
   }
-  // Reseller dashboard page
+  // Reseller dashboard page (per edition)
   if (method === 'GET' && (pathname === '/reseller' || pathname === '/reseller/' || pathname === '/reseller.html')) {
     const page = fs.readFileSync(path.join(PUBLIC_DIR, 'reseller.html'));
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': page.length, 'Cache-Control': 'no-store' });
     res.end(page);
     return;
   }
-  // Public IPA download page
+  // Public IPA download page — both panels are listed
   if (method === 'GET' && (pathname === '/' || pathname === '/download' || pathname === '/index.html')) {
-    const rows = GAMES.map((g) => {
-      const ipa = db.ipas && db.ipas[g];
-      const title = g === 'normal' ? 'FREE FIRE NORMAL' : 'FREE FIRE MAX';
-      if (!ipa || ipa.enabled === false) {
-        return `<div class="card"><h2>${title}</h2><p class="muted">No IPA uploaded yet.</p></div>`;
-      }
-      const mb = ((ipa.size || 0) / 1048576).toFixed(1);
-      return `<div class="card"><h2>${title}</h2><p>Version <b>${esc(ipa.version || '-')}</b> &nbsp;•&nbsp; ${mb} MB</p><p class="muted">${esc(ipa.notes || '')}</p><a class="btn" href="/download/ipa/${g}">DOWNLOAD IPA</a></div>`;
-    }).join('');
-    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MRCY External — IPA Downloads</title><style>body{margin:0;font-family:Segoe UI,Arial,sans-serif;background:radial-gradient(600px 300px at 50% -10%,rgba(255,40,40,.35),transparent 70%),#070203;color:#fff;min-height:100vh}.wrap{max-width:720px;margin:0 auto;padding:40px 18px}h1{text-align:center;font-size:34px;letter-spacing:3px;margin:0;background:linear-gradient(180deg,#fff,#ff8a8a 60%,#ff2b2b);-webkit-background-clip:text;background-clip:text;color:transparent}.sub{text-align:center;color:#ff6b6b;font-weight:800;letter-spacing:4px;font-size:12px;margin:8px 0 28px}.card{background:#150708;border:1px solid rgba(255,70,70,.35);border-radius:18px;padding:20px;margin-bottom:16px;box-shadow:0 12px 28px rgba(0,0,0,.5)}h2{margin:0 0 8px;color:#ff5c5c;font-size:16px;letter-spacing:2px}.muted{color:#b9a3a3;font-size:13px}.btn{display:inline-block;margin-top:10px;padding:12px 22px;border-radius:12px;background:linear-gradient(135deg,#ff2b2b,#a3080f);color:#fff;font-weight:800;text-decoration:none;letter-spacing:.5px}</style></head><body><div class="wrap"><h1>MRCY EXTERNAL</h1><div class="sub">OFFICIAL IPA DOWNLOADS</div>${rows}<p class="sub" style="margin-top:22px">DUAL PURPOSE • PLAY SMOOTH • STAY SAFE</p></div></body></html>`;
+    const section = (editionKey) => {
+      const ep = db.editions[editionKey];
+      const cards = GAMES.map((g) => {
+        const ipa = ep.ipas && ep.ipas[g];
+        const title = g === 'normal' ? 'FREE FIRE NORMAL' : 'FREE FIRE MAX';
+        if (!ipa || ipa.enabled === false) {
+          return `<div class="card"><h2>${title}</h2><p class="muted">No IPA uploaded yet in the ${esc(EDITION_LABELS[editionKey])} panel.</p></div>`;
+        }
+        const mb = ((ipa.size || 0) / 1048576).toFixed(1);
+        return `<div class="card"><h2>${title}</h2><p>Version <b>${esc(ipa.version || '-')}</b> &nbsp;•&nbsp; ${mb} MB</p><p class="muted">${esc(ipa.notes || '')}</p><a class="btn" href="/e/${editionKey}/download/ipa/${g}">DOWNLOAD IPA</a></div>`;
+      }).join('');
+      return `<section class="panel"><div class="panelhead"><span class="tag">${esc(EDITION_LABELS[editionKey])}</span><h3>${esc(EDITION_LABELS[editionKey])}</h3><p class="muted">${esc(EDITION_HINTS[editionKey])}</p></div>${cards}</section>`;
+    };
+    const rows = section('3105') + section('3106');
+    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MRCY External — IPA Downloads</title><style>body{margin:0;font-family:Segoe UI,Arial,sans-serif;background:radial-gradient(600px 300px at 50% -10%,rgba(255,40,40,.35),transparent 70%),#070203;color:#fff;min-height:100vh}.wrap{max-width:720px;margin:0 auto;padding:40px 18px}h1{text-align:center;font-size:34px;letter-spacing:3px;margin:0;background:linear-gradient(180deg,#fff,#ff8a8a 60%,#ff2b2b);-webkit-background-clip:text;background-clip:text;color:transparent}.sub{text-align:center;color:#ff6b6b;font-weight:800;letter-spacing:4px;font-size:12px;margin:8px 0 28px}.panel{margin-bottom:26px}.panelhead{text-align:center;margin-bottom:12px}.panelhead h3{margin:6px 0 4px;font-size:18px;letter-spacing:2px;color:#ffd7d7}.tag{display:inline-block;font-size:10px;font-weight:900;letter-spacing:2px;padding:4px 12px;border-radius:999px;border:1px solid rgba(255,80,80,.5);color:#ff9c9c;background:rgba(255,60,60,.15)}.card{background:#150708;border:1px solid rgba(255,70,70,.35);border-radius:18px;padding:20px;margin-bottom:16px;box-shadow:0 12px 28px rgba(0,0,0,.5)}h2{margin:0 0 8px;color:#ff5c5c;font-size:16px;letter-spacing:2px}.muted{color:#b9a3a3;font-size:13px}.btn{display:inline-block;margin-top:10px;padding:12px 22px;border-radius:12px;background:linear-gradient(135deg,#ff2b2b,#a3080f);color:#fff;font-weight:800;text-decoration:none;letter-spacing:.5px}</style></head><body><div class="wrap"><h1>MRCY EXTERNAL</h1><div class="sub">OFFICIAL IPA DOWNLOADS</div>${rows}<p class="sub" style="margin-top:22px">DUAL PURPOSE • PLAY SMOOTH • STAY SAFE</p></div></body></html>`;
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html), 'Cache-Control': 'no-store' });
     res.end(html);
     return;
@@ -706,4 +781,5 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`MRCY External backend running: http://localhost:${PORT}`);
   console.log(`Admin dashboard: http://localhost:${PORT}/admin  (password: ${ADMIN_PASSWORD})`);
+  console.log('Panels: /e/3105/... (IPA 3105) and /e/3106/... (IPA 3106)');
 });
