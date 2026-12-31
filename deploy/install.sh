@@ -16,9 +16,8 @@ apt-get update -y
 apt-get install -y curl ca-certificates gnupg nginx certbot python3-certbot-nginx ufw fail2ban rsync tar cron
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "==> Installing Node.js 20 LTS"
-  curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-  apt-get install -y nodejs
+  echo "==> Installing Node.js"
+  (curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && apt-get install -y nodejs) || apt-get install -y nodejs
 fi
 node -v
 
