@@ -189,11 +189,36 @@ enum PatchTransaction {
             resolvedRules.append(ResolvedRule(rule: rule, containerRoot: root, target: target))
         }
 
-        let occupied = appliedTargetKeys(
+        // Centralized patch ownership: if another MRCY project currently owns a
+        // requested target, release it first (restoring the true original file)
+        // and then apply this project on top with its own fresh backup.
+        var occupied = appliedTargetKeys(
             backupRoot: backupRoot,
             excludingProjectID: project.id,
             fileManager: fileManager
         )
+        let requestedKeys = Set(resolvedRules.map { $0.rule.bundleID + "\0" + $0.rule.relativePath })
+        if !occupied.isDisjoint(with: requestedKeys) {
+            let conflicts = conflictingReceipts(
+                backupRoot: backupRoot,
+                excludingProjectID: project.id,
+                requestedKeys: requestedKeys,
+                fileManager: fileManager
+            )
+            for conflict in conflicts {
+                try restore(
+                    receipt: conflict,
+                    allowChangedTargets: true,
+                    containerResolver: containerResolver,
+                    fileManager: fileManager
+                )
+            }
+            occupied = appliedTargetKeys(
+                backupRoot: backupRoot,
+                excludingProjectID: project.id,
+                fileManager: fileManager
+            )
+        }
         for resolved in resolvedRules {
             let occupancyKey = resolved.rule.bundleID + "\0" + resolved.rule.relativePath
             if occupied.contains(occupancyKey) {
@@ -517,6 +542,39 @@ enum PatchTransaction {
                 journalURL: $0.1
             )
         }
+    }
+
+    /// Active receipts (other than `excludingProjectID`) that currently own any
+    /// of the requested target files.
+    private static func conflictingReceipts(
+        backupRoot: URL,
+        excludingProjectID: UUID,
+        requestedKeys: Set<String>,
+        fileManager: FileManager = .default
+    ) -> [PatchTransactionReceipt] {
+        guard let projectDirectories = try? fileManager.contentsOfDirectory(
+            at: backupRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        var receipts: [PatchTransactionReceipt] = []
+        for directory in projectDirectories {
+            guard let projectID = UUID(uuidString: directory.lastPathComponent),
+                  projectID != excludingProjectID,
+                  let receipt = latestReceipt(
+                    projectID: projectID,
+                    backupRoot: backupRoot,
+                    fileManager: fileManager
+                  ),
+                  let journal = try? readJournal(receipt.journalURL),
+                  journal.status == .applied || journal.status == .prepared else { continue }
+            let owned = Set(journal.records.map { $0.bundleID + "\0" + $0.relativePath })
+            if !owned.isDisjoint(with: requestedKeys) {
+                receipts.append(receipt)
+            }
+        }
+        return receipts.sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
     static func appliedTargetKeys(
