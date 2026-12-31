@@ -64,7 +64,7 @@ UNIT
 if [ -f "$APP_DIR/.admin_password" ]; then
   PASS="$(cat "$APP_DIR/.admin_password")"
 else
-  PASS="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16)"
+  PASS="$(head -c 200 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16)"
   echo "$PASS" > "$APP_DIR/.admin_password"
   chown mrcy:mrcy "$APP_DIR/.admin_password"
   chmod 600 "$APP_DIR/.admin_password"
