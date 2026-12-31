@@ -7,24 +7,24 @@ enum AppTheme {
     static let accent = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.00, green: 0.26, blue: 0.26, alpha: 1.00)
-                : UIColor(red: 0.82, green: 0.10, blue: 0.10, alpha: 1.00)
+                ? UIColor(red: 0.92, green: 0.92, blue: 0.95, alpha: 1.00)
+                : UIColor(red: 0.30, green: 0.30, blue: 0.34, alpha: 1.00)
         }
     )
     /// Secondary brand color — hot orange-red.
     static let accentSecondary = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.00, green: 0.46, blue: 0.28, alpha: 1.00)
-                : UIColor(red: 0.90, green: 0.24, blue: 0.12, alpha: 1.00)
+                ? UIColor(red: 0.66, green: 0.66, blue: 0.71, alpha: 1.00)
+                : UIColor(red: 0.42, green: 0.42, blue: 0.46, alpha: 1.00)
         }
     )
     /// Soft red wash for icon wells and badges.
     static let accentSoft = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.00, green: 0.24, blue: 0.24, alpha: 0.18)
-                : UIColor(red: 0.82, green: 0.10, blue: 0.10, alpha: 0.10)
+                ? UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.10)
+                : UIColor(red: 0.20, green: 0.20, blue: 0.23, alpha: 0.08)
         }
     )
     static let pageBackground = Color(uiColor: .systemBackground)
@@ -45,9 +45,9 @@ enum AppTheme {
     /// Deep black-to-crimson screen gradient.
     static let backgroundGradient = LinearGradient(
         colors: [
-            Color(red: 0.035, green: 0.008, blue: 0.010),
-            Color(red: 0.090, green: 0.016, blue: 0.020),
-            Color(red: 0.020, green: 0.004, blue: 0.006)
+            Color(red: 0.045, green: 0.045, blue: 0.050),
+            Color(red: 0.105, green: 0.105, blue: 0.115),
+            Color(red: 0.035, green: 0.035, blue: 0.040)
         ],
         startPoint: .top,
         endPoint: .bottom
@@ -57,7 +57,7 @@ enum AppTheme {
     static let cardFill = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.085, green: 0.028, blue: 0.032, alpha: 0.92)
+                ? UIColor(red: 0.130, green: 0.130, blue: 0.145, alpha: 0.96)
                 : UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.92)
         }
     )
@@ -65,8 +65,8 @@ enum AppTheme {
     static let cardStroke = Color(
         uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 1.00, green: 0.30, blue: 0.30, alpha: 0.42)
-                : UIColor(red: 0.72, green: 0.14, blue: 0.14, alpha: 0.24)
+                ? UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.16)
+                : UIColor(red: 0.30, green: 0.30, blue: 0.34, alpha: 0.22)
         }
     )
 
@@ -92,8 +92,8 @@ enum AppTheme {
     /// Red gradient for filled pill buttons.
     static let pillGradient = LinearGradient(
         colors: [
-            Color(red: 1.00, green: 0.24, blue: 0.24),
-            Color(red: 0.78, green: 0.06, blue: 0.08)
+            Color(red: 0.72, green: 0.72, blue: 0.76),
+            Color(red: 0.42, green: 0.42, blue: 0.46)
         ],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
@@ -178,9 +178,9 @@ struct AppCardBorder: View {
         .strokeBorder(
             LinearGradient(
                 colors: [
-                    AppTheme.accent.opacity(0.75),
-                    AppTheme.accent.opacity(0.16),
-                    AppTheme.accent.opacity(0.50)
+                    Color.white.opacity(0.38),
+                    Color.white.opacity(0.08),
+                    Color.white.opacity(0.22)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -202,10 +202,31 @@ struct AppCardModifier: ViewModifier {
                     cornerRadius: AppTheme.contentCardCornerRadius,
                     style: .continuous
                 )
-                .fill(AppTheme.cardFill)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.155, green: 0.155, blue: 0.170).opacity(0.97),
+                            Color(red: 0.085, green: 0.085, blue: 0.095).opacity(0.98)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: AppTheme.contentCardCornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.06), Color.clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+                    .allowsHitTesting(false)
             )
             .overlay(AppCardBorder())
-            .shadow(color: Color.black.opacity(0.55), radius: 10, x: 0, y: 4)
+            .shadow(color: Color.black.opacity(0.6), radius: 12, x: 0, y: 5)
+            .shadow(color: AppTheme.accent.opacity(0.10), radius: 8, x: 0, y: 0)
     }
 }
 
@@ -297,6 +318,75 @@ struct AppSearchField: View {
 
 // MARK: - Logo
 
+/// Premium MRCY brand logo: glowing red ring, crown, bold metallic "M".
+struct MRCYBrandLogo: View {
+    var size: CGFloat = 64
+
+    var body: some View {
+        ZStack {
+            // Outer glow ring
+            Circle()
+                .fill(
+                    AngularGradient(
+                        colors: [
+                            Color(red: 0.92, green: 0.92, blue: 0.95),
+                            Color(red: 0.38, green: 0.38, blue: 0.43),
+                            Color(red: 0.80, green: 0.80, blue: 0.85),
+                            Color(red: 0.38, green: 0.38, blue: 0.43),
+                            Color(red: 0.92, green: 0.92, blue: 0.95)
+                        ],
+                        center: .center
+                    )
+                )
+                .frame(width: size, height: size)
+                .shadow(color: AppTheme.accent.opacity(0.75), radius: size * 0.18)
+
+            // Inner dark disc
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.16, green: 0.16, blue: 0.18),
+                            Color(red: 0.05, green: 0.05, blue: 0.06)
+                        ],
+                        center: .topLeading,
+                        startRadius: 2,
+                        endRadius: size * 0.75
+                    )
+                )
+                .frame(width: size * 0.84, height: size * 0.84)
+
+            // Inner thin ring
+            Circle()
+                .strokeBorder(Color.white.opacity(0.28), lineWidth: max(1, size * 0.018))
+                .frame(width: size * 0.74, height: size * 0.74)
+
+            VStack(spacing: -size * 0.04) {
+                Image(systemName: "crown.fill")
+                    .font(.system(size: size * 0.24, weight: .black))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.96, green: 0.96, blue: 0.98),
+                                Color(red: 0.62, green: 0.62, blue: 0.67)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .shadow(color: AppTheme.accent.opacity(0.8), radius: size * 0.06)
+                Text("M")
+                    .font(.system(size: size * 0.42, weight: .black, design: .rounded))
+                    .italic()
+                    .foregroundStyle(AppTheme.metalGradient)
+                    .shadow(color: AppTheme.accent.opacity(0.55), radius: size * 0.06)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Round MRCY emblem with a bold metallic "M".
 struct MRCYLogoMark: View {
     var size: CGFloat = 44
@@ -325,7 +415,7 @@ struct MRCYLogoMark: View {
                         colors: [
                             Color.white,
                             Color(white: 0.80),
-                            Color(red: 1.0, green: 0.52, blue: 0.52)
+                            Color(red: 0.82, green: 0.82, blue: 0.86)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
