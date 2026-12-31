@@ -78,8 +78,42 @@
       <button id="tabKeys" class="active">License Keys</button>
       <button id="tabContent">Content Manager</button>
       <button id="tabIpas">IPA Distribution</button>
+      <button id="tabResellers">Resellers</button>
       <button id="logoutBtn" style="flex:0 0 110px;" class="ghost">Logout</button>
     </div>
+
+    <!-- RESELLERS -->
+    <section id="resellersPanel" class="hidden">
+      <div class="card">
+        <h2><span class="dot"></span> Credit Pricing (credits per key)</h2>
+        <div class="row">
+          <div><label>Hourly</label><input id="priceHourly" type="number" min="0" value="2"></div>
+          <div><label>Weekly</label><input id="priceWeekly" type="number" min="0" value="8"></div>
+          <div><label>Monthly</label><input id="priceMonthly" type="number" min="0" value="20"></div>
+          <div style="flex:0 0 auto;"><button id="savePricingBtn">Save Pricing</button></div>
+        </div>
+        <div class="status" id="pricingStatus"></div>
+      </div>
+      <div class="card">
+        <h2><span class="dot"></span> Create Reseller Account</h2>
+        <div class="row">
+          <div><label>Username</label><input id="rsUser" placeholder="e.g. zia"></div>
+          <div><label>Password</label><input id="rsPass" placeholder="min 6 chars"></div>
+          <div><label>Name</label><input id="rsName" placeholder="Display name"></div>
+          <div><label>Credits</label><input id="rsCredits" type="number" min="0" value="50"></div>
+        </div>
+        <div class="row" style="margin-top:10px;">
+          <div><label>Max keys per batch</label><input id="rsBatch" type="number" min="1" value="10"></div>
+          <div><label>Allowed durations (comma separated)</label><input id="rsDurations" value="hourly,weekly,monthly"></div>
+          <div style="flex:0 0 auto;"><button id="createResellerBtn">Create Reseller</button></div>
+        </div>
+        <div class="status" id="resellerStatus"></div>
+      </div>
+      <div class="card">
+        <h2><span class="dot"></span> Resellers <span id="rsCount" style="margin-left:auto;font-size:11px;color:var(--muted);"></span></h2>
+        <div class="list" id="resellersList"></div>
+      </div>
+    </section>
 
     <!-- IPA DISTRIBUTION -->
     <section id="ipasPanel" class="hidden">
@@ -355,15 +389,86 @@ async function deleteIpa(game) {
   try { await api('DELETE', '/api/admin/ipas/' + game); await loadIpas(); setStatus($('ipaStatus_' + game), 'Deleted.', true); } catch (e) { setStatus($('ipaStatus_' + game), e.message, false); }
 }
 
+// ---------- RESELLERS ----------
+let resellerCache = [];
+async function loadPricing() {
+  try { const r = await api('GET', '/api/admin/pricing'); $('priceHourly').value = r.pricing.hourly; $('priceWeekly').value = r.pricing.weekly; $('priceMonthly').value = r.pricing.monthly; } catch (e) { setStatus($('pricingStatus'), e.message, false); }
+}
+async function savePricing() {
+  try {
+    await api('PUT', '/api/admin/pricing', { hourly: parseInt($('priceHourly').value || '0', 10), weekly: parseInt($('priceWeekly').value || '0', 10), monthly: parseInt($('priceMonthly').value || '0', 10) });
+    setStatus($('pricingStatus'), 'Pricing saved. Resellers see it immediately.', true);
+  } catch (e) { setStatus($('pricingStatus'), e.message, false); }
+}
+async function loadResellers() {
+  try {
+    const r = await api('GET', '/api/admin/resellers');
+    resellerCache = r.resellers || [];
+    $('rsCount').textContent = resellerCache.length + ' accounts';
+    const list = $('resellersList'); list.innerHTML = '';
+    if (!resellerCache.length) { list.innerHTML = '<div class="empty">No resellers yet. Create the first account above.</div>'; return; }
+    resellerCache.forEach((x) => {
+      const item = document.createElement('div'); item.className = 'item';
+      const main = document.createElement('div'); main.className = 'main';
+      main.innerHTML = `<div class="name">${esc(x.name)} <span style="color:var(--muted);font-weight:600;">@${esc(x.username)}</span></div>
+        <div class="meta"><span class="badge ${x.status === 'active' ? 'active' : 'disabled'}">${esc(x.status.toUpperCase())}</span>
+        Credits ${x.credits} • Used ${x.usedCredits} • Keys ${x.keysGenerated} • Batch ${x.batchLimit} • ${esc((x.allowedDurations || []).join(', ') || '-')}</div>`;
+      const actions = document.createElement('div'); actions.className = 'row'; actions.style.gap = '6px'; actions.style.flexWrap = 'wrap';
+      const mk = (label, cls, fn) => { const b = document.createElement('button'); b.className = 'small ' + cls; b.textContent = label; b.onclick = fn; return b; };
+      actions.appendChild(mk('+ Credits', 'ghost', async () => {
+        const v = prompt('How many credits to ADD to @' + x.username + '?', '10'); if (v == null) return;
+        try { await api('POST', '/api/admin/resellers/' + x.id + '/credits', { amount: Math.abs(parseInt(v, 10) || 0), note: 'Admin top-up' }); await loadResellers(); } catch (e) { setStatus($('resellerStatus'), e.message, false); }
+      }));
+      actions.appendChild(mk('- Credits', 'ghost', async () => {
+        const v = prompt('How many credits to REMOVE from @' + x.username + '?', '10'); if (v == null) return;
+        try { await api('POST', '/api/admin/resellers/' + x.id + '/credits', { amount: -Math.abs(parseInt(v, 10) || 0), note: 'Admin deduction' }); await loadResellers(); } catch (e) { setStatus($('resellerStatus'), e.message, false); }
+      }));
+      actions.appendChild(mk('Durations', 'ghost', async () => {
+        const v = prompt('Allowed durations for @' + x.username + ' (hourly,weekly,monthly):', (x.allowedDurations || []).join(','));
+        if (v == null) return;
+        const arr = v.split(',').map((s) => s.trim().toLowerCase()).filter((d) => ['hourly', 'weekly', 'monthly'].includes(d));
+        try { await api('PUT', '/api/admin/resellers/' + x.id, { allowedDurations: arr }); await loadResellers(); } catch (e) { setStatus($('resellerStatus'), e.message, false); }
+      }));
+      actions.appendChild(mk('Reset Password', 'ghost', async () => {
+        const v = prompt('New password for @' + x.username + ' (min 6 chars):', ''); if (v == null || v.length < 6) return;
+        try { await api('PUT', '/api/admin/resellers/' + x.id, { password: v }); setStatus($('resellerStatus'), 'Password updated for @' + x.username, true); } catch (e) { setStatus($('resellerStatus'), e.message, false); }
+      }));
+      actions.appendChild(mk(x.status === 'active' ? 'Disable' : 'Enable', 'ghost', async () => {
+        try { await api('PUT', '/api/admin/resellers/' + x.id, { status: x.status === 'active' ? 'disabled' : 'active' }); await loadResellers(); } catch (e) { setStatus($('resellerStatus'), e.message, false); }
+      }));
+      actions.appendChild(mk('Delete', 'danger', async () => {
+        if (!confirm('Delete reseller @' + x.username + '? Their generated keys stay valid.')) return;
+        try { await api('DELETE', '/api/admin/resellers/' + x.id); await loadResellers(); } catch (e) { setStatus($('resellerStatus'), e.message, false); }
+      }));
+      item.appendChild(main); item.appendChild(actions); list.appendChild(item);
+    });
+  } catch (e) { setStatus($('resellerStatus'), e.message, false); }
+}
+async function createReseller() {
+  const body = {
+    username: $('rsUser').value.trim(), password: $('rsPass').value, name: $('rsName').value.trim(),
+    credits: parseInt($('rsCredits').value || '0', 10), batchLimit: parseInt($('rsBatch').value || '10', 10),
+    allowedDurations: $('rsDurations').value.split(',').map((s) => s.trim().toLowerCase()).filter((d) => ['hourly', 'weekly', 'monthly'].includes(d))
+  };
+  try {
+    await api('POST', '/api/admin/resellers', body);
+    setStatus($('resellerStatus'), 'Reseller @' + body.username + ' created.', true);
+    $('rsUser').value = ''; $('rsPass').value = ''; $('rsName').value = '';
+    await loadResellers();
+  } catch (e) { setStatus($('resellerStatus'), e.message, false); }
+}
 function showPanel(which) {
   $('keysPanel').classList.toggle('hidden', which !== 'keys');
   $('contentPanel').classList.toggle('hidden', which !== 'content');
   $('ipasPanel').classList.toggle('hidden', which !== 'ipas');
+  $('resellersPanel').classList.toggle('hidden', which !== 'resellers');
   $('tabKeys').classList.toggle('active', which === 'keys');
   $('tabContent').classList.toggle('active', which === 'content');
   $('tabIpas').classList.toggle('active', which === 'ipas');
+  $('tabResellers').classList.toggle('active', which === 'resellers');
   if (which === 'content') loadContent();
   if (which === 'ipas') loadIpas();
+  if (which === 'resellers') { loadPricing(); loadResellers(); }
 }
 
 $('loginBtn').onclick = login;
@@ -372,6 +477,9 @@ $('logoutBtn').onclick = logout;
 $('tabKeys').onclick = () => showPanel('keys');
 $('tabContent').onclick = () => showPanel('content');
 $('tabIpas').onclick = () => showPanel('ipas');
+$('tabResellers').onclick = () => showPanel('resellers');
+$('savePricingBtn').onclick = savePricing;
+$('createResellerBtn').onclick = createReseller;
 $('genBtn').onclick = generateKeys;
 $('saveFeatureBtn').onclick = saveFeature;
 $('cancelEditBtn').onclick = resetFeatureForm;
