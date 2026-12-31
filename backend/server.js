@@ -20,6 +20,7 @@ const MAX_BODY = 80 * 1024 * 1024;
 
 fs.mkdirSync(FILES_DIR, { recursive: true });
 const adminTokens = new Map();
+const resellerTokens = new Map();
 
 function nowIso() { return new Date().toISOString(); }
 function defaultDb() {
@@ -31,8 +32,43 @@ function defaultDb() {
       max: { title: 'Free Fire MAX', sections: { aim: [], hologram: [], skin: [] } }
     },
     ipas: { normal: null, max: null },
+    resellers: [],
+    transactions: [],
+    pricing: { hourly: 2, weekly: 8, monthly: 20 },
     updatedAt: nowIso()
   };
+}
+
+const DURATION_MS = { hourly: 3600000, weekly: 7 * 86400000, monthly: 30 * 86400000 };
+function expiryFor(rec, from) {
+  if (rec.durationType && DURATION_MS[rec.durationType]) return new Date(from + DURATION_MS[rec.durationType]);
+  return new Date(from + (Number(rec.durationDays) || 30) * 86400000);
+}
+function hashPassword(pw, salt) {
+  const useSalt = salt || crypto.randomBytes(16).toString('hex');
+  return { salt: useSalt, hash: crypto.scryptSync(String(pw), useSalt, 32).toString('hex') };
+}
+function verifyPassword(pw, salt, hash) {
+  try {
+    const a = crypto.scryptSync(String(pw), String(salt), 32);
+    const b = Buffer.from(String(hash), 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch (e) { return false; }
+}
+function newId(prefix) { return prefix + '_' + crypto.randomBytes(6).toString('hex'); }
+function publicReseller(r) {
+  return {
+    id: r.id, username: r.username, name: r.name || r.username, credits: r.credits || 0,
+    usedCredits: r.usedCredits || 0, allowedDurations: r.allowedDurations || [],
+    batchLimit: r.batchLimit || 10, status: r.status || 'active', note: r.note || '',
+    createdAt: r.createdAt, keysGenerated: r.keysGenerated || 0
+  };
+}
+function recordTx(resellerId, type, amount, balanceAfter, note, actor) {
+  const tx = { id: newId('tx'), resellerId, type, amount, balanceAfter, note: note || '', actor: actor || 'admin', createdAt: nowIso() };
+  db.transactions.unshift(tx);
+  if (db.transactions.length > 5000) db.transactions.length = 5000;
+  return tx;
 }
 function loadDb() {
   try {
@@ -59,6 +95,9 @@ function loadDb() {
     }
     const srcIpas = raw.ipas && typeof raw.ipas === 'object' ? raw.ipas : {};
     base.ipas = { normal: srcIpas.normal || null, max: srcIpas.max || null };
+    base.resellers = Array.isArray(raw.resellers) ? raw.resellers : [];
+    base.transactions = Array.isArray(raw.transactions) ? raw.transactions : [];
+    base.pricing = Object.assign({ hourly: 2, weekly: 8, monthly: 20 }, raw.pricing && typeof raw.pricing === 'object' ? raw.pricing : {});
     base.updatedAt = raw.updatedAt || nowIso();
     return base;
   } catch (e) {
@@ -114,6 +153,7 @@ function computeKeyStatus(k) {
 function publicKey(k) {
   return {
     key: k.key, status: computeKeyStatus(k), durationDays: k.durationDays,
+    durationType: k.durationType || null, createdBy: k.createdBy || null,
     createdAt: k.createdAt, activatedAt: k.activatedAt || null, expiresAt: k.expiresAt || null,
     deviceId: k.deviceId || null, note: k.note || ''
   };
@@ -229,7 +269,7 @@ async function handle(req, res, url) {
     }
     if (!record.activatedAt) {
       record.activatedAt = nowIso();
-      record.expiresAt = new Date(Date.now() + (Number(record.durationDays) || 30) * 86400000).toISOString();
+      record.expiresAt = expiryFor(record, Date.now()).toISOString();
       record.deviceId = deviceId || record.deviceId || '';
     } else if (!record.deviceId && deviceId) {
       record.deviceId = deviceId;
@@ -260,6 +300,83 @@ async function handle(req, res, url) {
     return sendJson(res, 200, { ok: true, key: record.key, expiresAt: record.expiresAt });
   }
 
+  // Reseller login + reseller dashboard API
+  if (pathname === '/api/reseller/login' && method === 'POST') {
+    const body = await readJson(req);
+    const username = String(body.username || '').trim().toLowerCase();
+    const pw = String(body.password || '');
+    const r = db.resellers.find((x) => String(x.username).toLowerCase() === username);
+    if (!r || !verifyPassword(pw, r.salt, r.passwordHash)) return sendJson(res, 401, { error: 'Invalid username or password.' });
+    if ((r.status || 'active') !== 'active') return sendJson(res, 403, { error: 'Your reseller account is disabled.' });
+    const token = crypto.randomBytes(24).toString('hex');
+    resellerTokens.set(token, { id: r.id, exp: Date.now() + 12 * 3600 * 1000 });
+    return sendJson(res, 200, { ok: true, token, reseller: publicReseller(r), pricing: db.pricing });
+  }
+
+  if (pathname.startsWith('/api/reseller/')) {
+    const auth = req.headers['authorization'] || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    const session = resellerTokens.get(token);
+    if (!session || session.exp < Date.now()) return sendJson(res, 401, { error: 'Reseller login required.' });
+    const r = db.resellers.find((x) => x.id === session.id);
+    if (!r) return sendJson(res, 401, { error: 'Account not found.' });
+    if ((r.status || 'active') !== 'active') return sendJson(res, 403, { error: 'Your reseller account is disabled.' });
+
+    if (pathname === '/api/reseller/me' && method === 'GET') {
+      return sendJson(res, 200, { reseller: publicReseller(r), pricing: db.pricing });
+    }
+    if (pathname === '/api/reseller/keys' && method === 'GET') {
+      const keys = db.keys.filter((k) => k.createdBy && k.createdBy.type === 'reseller' && k.createdBy.id === r.id).slice().reverse().map(publicKey);
+      return sendJson(res, 200, { keys });
+    }
+    if (pathname === '/api/reseller/keys' && method === 'POST') {
+      const body = await readJson(req);
+      const durationType = String(body.durationType || '').toLowerCase();
+      const allowed = Array.isArray(r.allowedDurations) ? r.allowedDurations : [];
+      if (!DURATION_MS[durationType]) return sendJson(res, 400, { error: 'Choose a valid key duration.' });
+      if (!allowed.includes(durationType)) return sendJson(res, 403, { error: 'This key type is not enabled for your account.' });
+      const batchLimit = Math.max(1, Number(r.batchLimit) || 10);
+      const count = Math.min(batchLimit, Math.max(1, parseInt(body.count || 1, 10) || 1));
+      const price = Math.max(0, Number(db.pricing[durationType]) || 0);
+      const total = price * count;
+      if ((r.credits || 0) < total) return sendJson(res, 402, { error: 'Not enough credits. Need ' + total + ', available ' + (r.credits || 0) + '.' });
+      r.credits = (r.credits || 0) - total;
+      r.usedCredits = (r.usedCredits || 0) + total;
+      r.keysGenerated = (r.keysGenerated || 0) + count;
+      const created = [];
+      for (let i = 0; i < count; i++) {
+        let key = generateKey();
+        while (db.keys.some((k) => k.key === key)) key = generateKey();
+        const rec = {
+          key, status: 'active', durationType,
+          durationDays: durationType === 'hourly' ? 1 : durationType === 'weekly' ? 7 : 30,
+          note: String(body.note || '').slice(0, 80), createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
+          createdBy: { type: 'reseller', id: r.id, name: r.name || r.username }
+        };
+        db.keys.push(rec);
+        created.push(publicKey(rec));
+      }
+      recordTx(r.id, 'key_generate', -total, r.credits, count + ' x ' + durationType + ' key(s) generated', 'reseller:' + r.username);
+      saveDb();
+      return sendJson(res, 200, { ok: true, keys: created, credits: r.credits, pricing: db.pricing });
+    }
+    if (pathname === '/api/reseller/transactions' && method === 'GET') {
+      const list = db.transactions.filter((t) => t.resellerId === r.id).slice(0, 200);
+      return sendJson(res, 200, { transactions: list });
+    }
+    if (pathname === '/api/reseller/password' && method === 'POST') {
+      const body = await readJson(req);
+      if (!verifyPassword(String(body.current || ''), r.salt, r.passwordHash)) return sendJson(res, 403, { error: 'Current password is wrong.' });
+      const next = String(body.next || '');
+      if (next.length < 6) return sendJson(res, 400, { error: 'New password must be at least 6 characters.' });
+      const h = hashPassword(next);
+      r.salt = h.salt; r.passwordHash = h.hash;
+      saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
+    return sendJson(res, 404, { error: 'Not found' });
+  }
+
   // Admin login
   if (pathname === '/api/admin/login' && method === 'POST') {
     const body = await readJson(req);
@@ -279,18 +396,95 @@ async function handle(req, res, url) {
     if (pathname === '/api/admin/keys' && method === 'POST') {
       const body = await readJson(req);
       const count = Math.min(100, Math.max(1, parseInt(body.count || 1, 10) || 1));
-      const durationDays = Math.min(3650, Math.max(1, parseInt(body.durationDays || 30, 10) || 30));
+      const dtype = DURATION_MS[String(body.durationType || '').toLowerCase()] ? String(body.durationType).toLowerCase() : null;
+      const durationDays = dtype ? (dtype === 'hourly' ? 1 : dtype === 'weekly' ? 7 : 30) : Math.min(3650, Math.max(1, parseInt(body.durationDays || 30, 10) || 30));
       const note = String(body.note || '').slice(0, 80);
       const created = [];
       for (let i = 0; i < count; i++) {
         let key = generateKey();
         while (db.keys.some((k) => k.key === key)) key = generateKey();
-        const rec = { key, status: 'active', durationDays, note, createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null };
+        const rec = { key, status: 'active', durationDays, durationType: dtype, note, createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null, createdBy: { type: 'admin', id: 'admin', name: 'Admin' } };
         db.keys.push(rec);
         created.push(publicKey(rec));
       }
       saveDb();
       return sendJson(res, 200, { ok: true, keys: created });
+    }
+
+    // ---- Reseller management (admin only) ----
+    if (pathname === '/api/admin/resellers' && method === 'GET') {
+      return sendJson(res, 200, { resellers: db.resellers.map(publicReseller), pricing: db.pricing });
+    }
+    if (pathname === '/api/admin/resellers' && method === 'POST') {
+      const body = await readJson(req);
+      const username = String(body.username || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!/^[a-z0-9_.-]{3,32}$/.test(username)) return sendJson(res, 400, { error: 'Username must be 3-32 chars (a-z, 0-9, . _ -).' });
+      if (db.resellers.some((r) => String(r.username).toLowerCase() === username)) return sendJson(res, 400, { error: 'Username already exists.' });
+      if (password.length < 6) return sendJson(res, 400, { error: 'Password must be at least 6 characters.' });
+      const allowed = Array.isArray(body.allowedDurations) ? body.allowedDurations.filter((d) => DURATION_MS[d]) : ['hourly'];
+      const credits = Math.max(0, Math.floor(Number(body.credits) || 0));
+      const h = hashPassword(password);
+      const r = {
+        id: newId('rs'), username, name: String(body.name || username).slice(0, 60), salt: h.salt, passwordHash: h.hash,
+        credits, usedCredits: 0, allowedDurations: allowed.length ? allowed : ['hourly'],
+        batchLimit: Math.min(100, Math.max(1, parseInt(body.batchLimit || 10, 10) || 10)),
+        status: 'active', note: String(body.note || '').slice(0, 120), createdAt: nowIso(), keysGenerated: 0
+      };
+      db.resellers.push(r);
+      if (credits > 0) recordTx(r.id, 'credit_add', credits, credits, 'Initial credits', 'admin');
+      saveDb();
+      return sendJson(res, 200, { ok: true, reseller: publicReseller(r) });
+    }
+    let rm = /^\/api\/admin\/resellers\/([^/]+)$/.exec(pathname);
+    if (rm && method === 'PUT') {
+      const r = db.resellers.find((x) => x.id === rm[1]);
+      if (!r) return sendJson(res, 404, { error: 'Reseller not found.' });
+      const body = await readJson(req);
+      if (typeof body.name === 'string' && body.name.trim()) r.name = body.name.trim().slice(0, 60);
+      if (body.status === 'active' || body.status === 'disabled') r.status = body.status;
+      if (Array.isArray(body.allowedDurations)) r.allowedDurations = body.allowedDurations.filter((d) => DURATION_MS[d]);
+      if (body.batchLimit != null) r.batchLimit = Math.min(100, Math.max(1, parseInt(body.batchLimit, 10) || 10));
+      if (typeof body.note === 'string') r.note = body.note.slice(0, 120);
+      if (typeof body.password === 'string' && body.password.length >= 6) { const h = hashPassword(body.password); r.salt = h.salt; r.passwordHash = h.hash; }
+      saveDb();
+      return sendJson(res, 200, { ok: true, reseller: publicReseller(r) });
+    }
+    if (rm && method === 'DELETE') {
+      const idx = db.resellers.findIndex((x) => x.id === rm[1]);
+      if (idx < 0) return sendJson(res, 404, { error: 'Reseller not found.' });
+      db.resellers.splice(idx, 1);
+      for (const [tk, s] of resellerTokens) if (s.id === rm[1]) resellerTokens.delete(tk);
+      saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
+    rm = /^\/api\/admin\/resellers\/([^/]+)\/credits$/.exec(pathname);
+    if (rm && method === 'POST') {
+      const r = db.resellers.find((x) => x.id === rm[1]);
+      if (!r) return sendJson(res, 404, { error: 'Reseller not found.' });
+      const body = await readJson(req);
+      const amount = Math.trunc(Number(body.amount));
+      if (!amount || Number.isNaN(amount)) return sendJson(res, 400, { error: 'Enter a valid credit amount (+ to add, - to remove).' });
+      if ((r.credits || 0) + amount < 0) return sendJson(res, 400, { error: 'Not enough credits to remove.' });
+      r.credits = (r.credits || 0) + amount;
+      recordTx(r.id, amount > 0 ? 'credit_add' : 'credit_remove', amount, r.credits, String(body.note || '').slice(0, 120), 'admin');
+      saveDb();
+      return sendJson(res, 200, { ok: true, reseller: publicReseller(r) });
+    }
+    if (pathname === '/api/admin/pricing' && method === 'GET') return sendJson(res, 200, { pricing: db.pricing });
+    if (pathname === '/api/admin/pricing' && method === 'PUT') {
+      const body = await readJson(req);
+      for (const t of ['hourly', 'weekly', 'monthly']) {
+        if (body[t] != null) {
+          const v = Math.max(0, Math.floor(Number(body[t]) || 0));
+          db.pricing[t] = v;
+        }
+      }
+      saveDb();
+      return sendJson(res, 200, { ok: true, pricing: db.pricing });
+    }
+    if (pathname === '/api/admin/transactions' && method === 'GET') {
+      return sendJson(res, 200, { transactions: db.transactions.slice(0, 300) });
     }
     let m = /^\/api\/admin\/keys\/([^/]+)\/(disable|enable|reset)$/.exec(pathname);
     if (m && method === 'POST') {
@@ -426,6 +620,13 @@ async function handle(req, res, url) {
   // Admin panel page
   if (method === 'GET' && (pathname === '/admin' || pathname === '/admin/' || pathname === '/admin.html')) {
     const page = fs.readFileSync(path.join(PUBLIC_DIR, 'admin.html'));
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': page.length, 'Cache-Control': 'no-store' });
+    res.end(page);
+    return;
+  }
+  // Reseller dashboard page
+  if (method === 'GET' && (pathname === '/reseller' || pathname === '/reseller/' || pathname === '/reseller.html')) {
+    const page = fs.readFileSync(path.join(PUBLIC_DIR, 'reseller.html'));
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': page.length, 'Cache-Control': 'no-store' });
     res.end(page);
     return;
