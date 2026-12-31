@@ -1,14 +1,16 @@
 /*
- * MRCY External — Backend (Admin Dashboard + License Key System + Remote Content)
+ * MRCY External — Centralized VIP Backend (Admin Dashboard + Universal License Keys + Remote Content)
  * Zero npm dependencies. Run:  node server.js   (default http://localhost:8787)
  * Admin panel:  http://localhost:8787/admin   (default password: mrcy-admin)
  *
- * Two independent panels / editions:
- *   /e/3105/...  -> IPA 3105 panel (files, keys, resellers, updates for 3105)
- *   /e/3106/...  -> IPA 3106 panel (files, keys, resellers, updates for 3106)
- * Legacy paths without /e/<edition> use the "3106" edition so existing
- * 3106 builds keep working. Every edition owns its own keys, sessions, content, IPAs,
- * app-update settings, resellers, transactions and pricing.
+ * Two independent content panels / editions:
+ *   /e/3105/...  -> IPA 3105 panel (content, IPAs, app-update, resellers, pricing)
+ *   /e/3106/...  -> IPA 3106 panel (content, IPAs, app-update, resellers, pricing)
+ * Legacy paths without /e/<edition> use the "3106" edition.
+ *
+ * License keys are UNIVERSAL: one shared key database + validation system for
+ * both the 3105 and 3106 apps. Activation, expiry, duration and status changes
+ * made from the admin dashboard apply to both apps instantly.
  */
 const http = require('http');
 const fs = require('fs');
@@ -25,13 +27,10 @@ const GAMES = ['normal', 'max'];
 const SECTIONS = ['aim', 'hologram', 'skin'];
 const EDITIONS = ['3105', '3106'];
 const DEFAULT_EDITION = '3106';
-const EDITION_LABELS = {
-  '3105': 'IPA 3105',
-  '3106': 'IPA 3106'
-};
+const EDITION_LABELS = { '3105': 'IPA 3105', '3106': 'IPA 3106' };
 const EDITION_HINTS = {
-  '3105': '3105 panel — content, keys, resellers, IPA and updates for the 3105 IPA',
-  '3106': '3106 panel — content, keys, resellers, IPA and updates for the 3106 IPA'
+  '3105': '3105 panel — content, IPAs, resellers, pricing and updates for the 3105 IPA',
+  '3106': '3106 panel — content, IPAs, resellers, pricing and updates for the 3106 IPA'
 };
 const MAX_BODY = 80 * 1024 * 1024;
 
@@ -48,8 +47,6 @@ function defaultEdition() {
     },
     ipas: { normal: null, max: null },
     appUpdate: { enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null },
-    keys: [],
-    sessions: [],
     resellers: [],
     transactions: [],
     pricing: { hourly: 2, weekly: 8, monthly: 20 },
@@ -58,15 +55,32 @@ function defaultEdition() {
 }
 function defaultDb() {
   return {
+    keys: [],
+    sessions: [],
+    activityLog: [],
     editions: { '3105': defaultEdition(), '3106': defaultEdition() },
     updatedAt: nowIso()
   };
 }
 
 const DURATION_MS = { hourly: 3600000, weekly: 7 * 86400000, monthly: 30 * 86400000 };
-function expiryFor(rec, from) {
-  if (rec.durationType && DURATION_MS[rec.durationType]) return new Date(from + DURATION_MS[rec.durationType]);
-  return new Date(from + (Number(rec.durationDays) || 30) * 86400000);
+const DURATION_DAYS = { hourly: 1, weekly: 7, monthly: 30 };
+function durationSecondsFor(rec) {
+  if (Number(rec.durationSeconds) > 0) return Number(rec.durationSeconds);
+  if (rec.durationType && DURATION_MS[rec.durationType]) return DURATION_MS[rec.durationType] / 1000;
+  return (Number(rec.durationDays) || 30) * 86400;
+}
+function applyDuration(rec, seconds) {
+  const sec = Math.max(60, Math.round(seconds));
+  rec.durationSeconds = sec;
+  const std = Object.keys(DURATION_MS).find((t) => DURATION_MS[t] / 1000 === sec);
+  if (std) {
+    rec.durationType = std;
+    rec.durationDays = DURATION_DAYS[std];
+  } else {
+    rec.durationType = null;
+    rec.durationDays = Math.max(1, Math.round(sec / 86400));
+  }
 }
 function hashPassword(pw, salt) {
   const useSalt = salt || crypto.randomBytes(16).toString('hex');
@@ -85,7 +99,8 @@ function publicReseller(r) {
   return {
     id: r.id, username: r.username, name: r.name || r.username, credits: r.credits || 0,
     usedCredits: r.usedCredits || 0, allowedDurations: r.allowedDurations || [],
-    batchLimit: r.batchLimit || 10, status: r.status || 'active', note: r.note || '',
+    batchLimit: r.batchLimit || 10, maxKeys: r.maxKeys || 0,
+    status: r.status || 'active', note: r.note || '',
     createdAt: r.createdAt, keysGenerated: r.keysGenerated || 0
   };
 }
@@ -95,12 +110,50 @@ function recordTx(ed, resellerId, type, amount, balanceAfter, note, actor) {
   if (ed.transactions.length > 5000) ed.transactions.length = 5000;
   return tx;
 }
+function logActivity(edition, actor, action, target, details) {
+  db.activityLog.unshift({
+    id: newId('log'), at: nowIso(), edition: edition || 'global',
+    actor: actor || 'admin', action, target: target || '', details: details || ''
+  });
+  if (db.activityLog.length > 5000) db.activityLog.length = 5000;
+}
 
+// MARK: - Normalization / DB migration
+
+function normalizeKeys(list) {
+  const out = [];
+  const seen = new Set();
+  for (const k of (Array.isArray(list) ? list : [])) {
+    if (!k || !k.key) continue;
+    const key = normalizeKey(k.key);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const rec = {
+      key,
+      status: k.status === 'disabled' ? 'disabled' : 'active',
+      durationDays: Number(k.durationDays) || 30,
+      durationType: k.durationType || null,
+      durationSeconds: Number(k.durationSeconds) > 0 ? Number(k.durationSeconds) : durationSecondsFor(k),
+      note: k.note || '',
+      createdAt: k.createdAt || nowIso(),
+      activatedAt: k.activatedAt || null,
+      expiresAt: k.expiresAt || null,
+      deviceId: k.deviceId || null,
+      createdBy: k.createdBy || { type: 'admin', id: 'admin', name: 'Admin' },
+      origin: k.origin || k.edition || '3106',
+      lastUsedAt: k.lastUsedAt || k.activatedAt || null,
+      usage: Array.isArray(k.usage) ? k.usage.slice(-100) : []
+    };
+    if (!rec.usage.length && rec.activatedAt) {
+      rec.usage.push({ at: rec.activatedAt, action: 'activated', by: 'app', details: rec.deviceId ? ('device ' + rec.deviceId) : '' });
+    }
+    out.push(rec);
+  }
+  return out;
+}
 function normalizeEdition(src) {
   const base = defaultEdition();
   src = src && typeof src === 'object' ? src : {};
-  base.keys = Array.isArray(src.keys) ? src.keys : [];
-  base.sessions = Array.isArray(src.sessions) ? src.sessions : [];
   for (const g of GAMES) {
     const gsrc = src.games && src.games[g] ? src.games[g] : {};
     base.games[g].title = gsrc.title || base.games[g].title;
@@ -121,7 +174,10 @@ function normalizeEdition(src) {
   const srcIpas = src.ipas && typeof src.ipas === 'object' ? src.ipas : {};
   base.ipas = { normal: srcIpas.normal || null, max: srcIpas.max || null };
   base.appUpdate = Object.assign({ enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null }, src.appUpdate && typeof src.appUpdate === 'object' ? src.appUpdate : {});
-  base.resellers = Array.isArray(src.resellers) ? src.resellers : [];
+  base.resellers = (Array.isArray(src.resellers) ? src.resellers : []).filter((r) => r && r.id).map((r) => Object.assign({
+    name: r.username || 'Reseller', credits: 0, usedCredits: 0, allowedDurations: ['hourly'], batchLimit: 10, maxKeys: 0,
+    status: 'active', note: '', createdAt: nowIso(), keysGenerated: 0
+  }, r, { maxKeys: Number(r.maxKeys) || 0 }));
   base.transactions = Array.isArray(src.transactions) ? src.transactions : [];
   base.pricing = Object.assign({ hourly: 2, weekly: 8, monthly: 20 }, src.pricing && typeof src.pricing === 'object' ? src.pricing : {});
   base.updatedAt = src.updatedAt || nowIso();
@@ -134,14 +190,34 @@ function loadDb() {
     const out = defaultDb();
     if (raw && raw.editions && typeof raw.editions === 'object') {
       for (const e of EDITIONS) out.editions[e] = normalizeEdition(raw.editions[e]);
-    } else {
-      // Legacy single-panel database -> 3106 panel. Existing 3106 builds
-      // (which call the un-prefixed API) keep working against 3106.
+      if (Array.isArray(raw.keys) || Array.isArray(raw.sessions)) {
+        // Already global-key shape.
+        out.keys = normalizeKeys(raw.keys);
+        out.sessions = Array.isArray(raw.sessions) ? raw.sessions : [];
+        out.activityLog = Array.isArray(raw.activityLog) ? raw.activityLog : [];
+      } else {
+        // v2 shape: separate keys per edition -> merge into one universal key database.
+        const merged = [];
+        for (const e of EDITIONS) {
+          for (const k of ((raw.editions[e] && raw.editions[e].keys) || [])) {
+            merged.push(Object.assign({}, k, { origin: k.origin || e }));
+          }
+        }
+        out.keys = normalizeKeys(merged);
+        const seenS = new Set();
+        for (const e of EDITIONS) {
+          for (const s of ((raw.editions[e] && raw.editions[e].sessions) || [])) {
+            if (s && s.token && !seenS.has(s.token)) { seenS.add(s.token); out.sessions.push(s); }
+          }
+        }
+      }
+    } else if (raw) {
+      // v1 shape: single legacy panel -> 3106 edition + universal keys.
       out.editions['3106'] = normalizeEdition(raw);
-      out.editions['3105'] = defaultEdition();
+      out.keys = normalizeKeys(raw.keys);
+      out.sessions = Array.isArray(raw.sessions) ? raw.sessions : [];
     }
     out.updatedAt = (raw && raw.updatedAt) || nowIso();
-    // Persist the upgraded shape immediately so both panels exist on disk.
     fs.writeFileSync(DB_FILE, JSON.stringify(out, null, 2));
     return out;
   } catch (e) {
@@ -152,6 +228,8 @@ function loadDb() {
 }
 let db = loadDb();
 function saveDb() { db.updatedAt = nowIso(); fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
+
+// MARK: - HTTP helpers
 
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
@@ -197,9 +275,12 @@ function computeKeyStatus(k) {
 function publicKey(k) {
   return {
     key: k.key, status: computeKeyStatus(k), durationDays: k.durationDays,
-    durationType: k.durationType || null, createdBy: k.createdBy || null,
+    durationSeconds: durationSecondsFor(k), durationType: k.durationType || null,
+    createdBy: k.createdBy || null, origin: k.origin || null,
     createdAt: k.createdAt, activatedAt: k.activatedAt || null, expiresAt: k.expiresAt || null,
-    deviceId: k.deviceId || null, note: k.note || ''
+    deviceId: k.deviceId || null, note: k.note || '',
+    lastUsedAt: k.lastUsedAt || null,
+    usage: (k.usage || []).slice(-100).reverse()
   };
 }
 function generateKey() {
@@ -247,12 +328,61 @@ function featureStoredName(edition, id, rawName) {
   let name = String(rawName || '').trim() || 'feature.3105';
   const ext = /\.310[56]$/i.test(name) ? name.slice(name.lastIndexOf('.')) : '.3105';
   const stem = name.replace(/\.[^.]*$/, '');
-  return safeFileName(edition + '-' + id + '-' + stem) .replace(/\.310[56]$/i, '') + ext.toLowerCase();
+  return safeFileName(edition + '-' + id + '-' + stem).replace(/\.310[56]$/i, '') + ext.toLowerCase();
 }
 function ipaStoredName(edition, game, rawName) {
   let name = safeFileName(decodeURIComponent(rawName || ('MRCY-' + edition + '-' + game + '.ipa')));
   if (!/\.ipa$/i.test(name)) name += '.ipa';
   return safeFileName(edition + '-' + game + '-' + name.replace(/^((3105|3106)-(normal|max)-)+/i, ''));
+}
+function syncSessionsForKey(record) {
+  for (const s of db.sessions) if (s.key === record.key) s.expiresAt = record.expiresAt;
+}
+function findKey(rawKey) {
+  const key = normalizeKey(decodeURIComponent(String(rawKey || '')));
+  return db.keys.find((k) => k.key === key) || null;
+}
+function logKeyUsage(k, action, details, by) {
+  if (!Array.isArray(k.usage)) k.usage = [];
+  k.usage.push({ at: nowIso(), action, details: details || '', by: by || 'admin' });
+  if (k.usage.length > 100) k.usage.splice(0, k.usage.length - 100);
+}
+function statsSnapshot(edition) {
+  const ed = db.editions[edition];
+  const keys = { total: db.keys.length, active: 0, unused: 0, expired: 0, disabled: 0, expiringSoon: 0 };
+  const now = Date.now();
+  for (const k of db.keys) {
+    const st = computeKeyStatus(k);
+    keys[st] = (keys[st] || 0) + 1;
+    if (st === 'active' && k.expiresAt) {
+      const left = new Date(k.expiresAt).getTime() - now;
+      if (left > 0 && left <= 24 * 3600 * 1000) keys.expiringSoon++;
+    }
+  }
+  let creditsAdded = 0, creditsSpent = 0, creditsRemaining = 0, activeResellers = 0, suspendedResellers = 0;
+  for (const r of ed.resellers) {
+    creditsRemaining += Number(r.credits) || 0;
+    if ((r.status || 'active') === 'active') activeResellers++; else suspendedResellers++;
+  }
+  let keysByResellers = 0;
+  for (const t of ed.transactions) {
+    if (t.type === 'credit_add') creditsAdded += Math.max(0, Number(t.amount) || 0);
+    if (t.type === 'key_generate') creditsSpent += Math.abs(Number(t.amount) || 0);
+  }
+  for (const k of db.keys) {
+    if (k.createdBy && k.createdBy.type === 'reseller' && ed.resellers.some((r) => r.id === k.createdBy.id)) keysByResellers++;
+  }
+  const recentKeys = db.keys.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 5).map(publicKey);
+  const recentActivity = db.activityLog.slice(0, 12);
+  return {
+    edition,
+    keys,
+    resellers: { total: ed.resellers.length, active: activeResellers, suspended: suspendedResellers },
+    revenue: { creditsAdded, creditsSpent, creditsRemaining, keysByResellers, transactions: ed.transactions.length },
+    recentKeys,
+    recentActivity,
+    updatedAt: nowIso()
+  };
 }
 
 async function handle(req, res, url) {
@@ -270,8 +400,10 @@ async function handle(req, res, url) {
   const ed = db.editions[edition];
   const editionPrefix = '/e/' + edition;
 
-  // Public API
-  if (pathname === '/api/v1/health') return sendJson(res, 200, { ok: true, service: 'mrcy-external-backend', edition, editions: EDITIONS, time: nowIso() });
+  // ------------------------- Public API -------------------------
+  if (pathname === '/api/v1/health') {
+    return sendJson(res, 200, { ok: true, service: 'mrcy-external-backend', edition, editions: EDITIONS, keySystem: 'universal', time: nowIso() });
+  }
 
   if (pathname === '/api/v1/content' && method === 'GET') {
     return sendJson(res, 200, publicContent(ed));
@@ -340,12 +472,13 @@ async function handle(req, res, url) {
     return;
   }
 
+  // ------------------------- Universal license activation / verification -------------------------
   if (pathname === '/api/v1/licenses/activate' && method === 'POST') {
     const body = await readJson(req);
     const key = normalizeKey(body.key);
     const deviceId = String(body.deviceId || '').trim();
     if (!key) return sendJson(res, 400, { error: 'License key is required.' });
-    const record = ed.keys.find((k) => k.key === key);
+    const record = db.keys.find((k) => k.key === key);
     if (!record) return sendJson(res, 404, { error: 'Invalid license key.' });
     const status = computeKeyStatus(record);
     if (status === 'disabled') return sendJson(res, 403, { error: 'This license key has been disabled.' });
@@ -355,25 +488,29 @@ async function handle(req, res, url) {
     }
     if (!record.activatedAt) {
       record.activatedAt = nowIso();
-      record.expiresAt = expiryFor(record, Date.now()).toISOString();
+      if (!record.expiresAt) record.expiresAt = new Date(Date.now() + durationSecondsFor(record) * 1000).toISOString();
       record.deviceId = deviceId || record.deviceId || '';
+      record.origin = edition;
+      logKeyUsage(record, 'activated', 'Activated on ' + edition + ' app' + (deviceId ? (' • device ' + deviceId.slice(0, 12)) : ''), 'app:' + edition);
+      logActivity(edition, 'app:' + edition, 'key_activate', record.key, 'Device ' + (deviceId || 'unknown'));
     } else if (!record.deviceId && deviceId) {
       record.deviceId = deviceId;
     }
+    record.lastUsedAt = nowIso();
     const token = crypto.randomBytes(24).toString('hex');
-    ed.sessions.push({ token, key: record.key, deviceId: record.deviceId || '', expiresAt: record.expiresAt, edition, createdAt: nowIso() });
-    ed.sessions = ed.sessions.filter((s) => new Date(s.expiresAt).getTime() > Date.now());
+    db.sessions.push({ token, key: record.key, deviceId: record.deviceId || '', expiresAt: record.expiresAt, edition, createdAt: nowIso() });
+    db.sessions = db.sessions.filter((s) => new Date(s.expiresAt).getTime() > Date.now());
     saveDb();
-    return sendJson(res, 200, { ok: true, edition, token, key: record.key, expiresAt: record.expiresAt, durationDays: record.durationDays });
+    return sendJson(res, 200, { ok: true, edition, token, key: record.key, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
   }
 
   if (pathname === '/api/v1/licenses/verify' && method === 'POST') {
     const body = await readJson(req);
     const token = String(body.token || '');
     const deviceId = String(body.deviceId || '').trim();
-    const session = ed.sessions.find((s) => s.token === token);
+    const session = db.sessions.find((s) => s.token === token);
     if (!session) return sendJson(res, 401, { error: 'Session not found. Please activate again.' });
-    const record = ed.keys.find((k) => k.key === session.key);
+    const record = db.keys.find((k) => k.key === session.key);
     if (!record) return sendJson(res, 403, { error: 'License key no longer exists.' });
     const status = computeKeyStatus(record);
     if (status === 'disabled') return sendJson(res, 403, { error: 'This license key has been disabled.' });
@@ -381,12 +518,13 @@ async function handle(req, res, url) {
     if (deviceId && record.deviceId && record.deviceId !== deviceId) {
       return sendJson(res, 403, { error: 'License key is bound to another device.' });
     }
+    record.lastUsedAt = nowIso();
     session.expiresAt = record.expiresAt;
     saveDb();
-    return sendJson(res, 200, { ok: true, edition, key: record.key, expiresAt: record.expiresAt });
+    return sendJson(res, 200, { ok: true, edition, key: record.key, expiresAt: record.expiresAt, universal: true });
   }
 
-  // Reseller login + reseller dashboard API (per edition)
+  // ------------------------- Reseller dashboard API (per edition) -------------------------
   if (pathname === '/api/reseller/login' && method === 'POST') {
     const body = await readJson(req);
     const username = String(body.username || '').trim().toLowerCase();
@@ -396,6 +534,8 @@ async function handle(req, res, url) {
     if ((r.status || 'active') !== 'active') return sendJson(res, 403, { error: 'Your reseller account is disabled.' });
     const token = crypto.randomBytes(24).toString('hex');
     resellerTokens.set(token, { id: r.id, edition, exp: Date.now() + 12 * 3600 * 1000 });
+    logActivity(edition, 'reseller:@' + r.username, 'reseller_login', r.username, 'Reseller logged in');
+    saveDb();
     return sendJson(res, 200, { ok: true, edition, token, reseller: publicReseller(r), pricing: ed.pricing });
   }
 
@@ -412,19 +552,23 @@ async function handle(req, res, url) {
       return sendJson(res, 200, { edition, reseller: publicReseller(r), pricing: ed.pricing });
     }
     if (pathname === '/api/reseller/keys' && method === 'GET') {
-      const keys = ed.keys.filter((k) => k.createdBy && k.createdBy.type === 'reseller' && k.createdBy.id === r.id).slice().reverse().map(publicKey);
-      return sendJson(res, 200, { keys });
+      const keys = db.keys.filter((k) => k.createdBy && k.createdBy.type === 'reseller' && k.createdBy.id === r.id).slice().reverse().map(publicKey);
+      return sendJson(res, 200, { keys, universal: true });
     }
     if (pathname === '/api/reseller/keys' && method === 'POST') {
       const body = await readJson(req);
       const durationType = String(body.durationType || '').toLowerCase();
       const allowed = Array.isArray(r.allowedDurations) ? r.allowedDurations : [];
-      if (!DURATION_MS[durationType]) return sendJson(res, 400, { error: 'Choose a valid key duration.' });
-      if (!allowed.includes(durationType)) return sendJson(res, 403, { error: 'This key type is not enabled for your account.' });
+      if (!DURATION_MS[durationType] && !(body.customDays > 0)) return sendJson(res, 400, { error: 'Choose a valid key duration.' });
+      if (DURATION_MS[durationType] && !allowed.includes(durationType)) return sendJson(res, 403, { error: 'This key type is not enabled for your account.' });
       const batchLimit = Math.max(1, Number(r.batchLimit) || 10);
       const count = Math.min(batchLimit, Math.max(1, parseInt(body.count || 1, 10) || 1));
-      const price = Math.max(0, Number(ed.pricing[durationType]) || 0);
-      const total = price * count;
+      const generatedTotal = db.keys.filter((k) => k.createdBy && k.createdBy.type === 'reseller' && k.createdBy.id === r.id).length;
+      if (Number(r.maxKeys) > 0 && generatedTotal + count > Number(r.maxKeys)) {
+        return sendJson(res, 403, { error: 'Key generation limit reached (' + r.maxKeys + ' keys max, ' + generatedTotal + ' already generated).' });
+      }
+      const unitPrice = DURATION_MS[durationType] ? Math.max(0, Number(ed.pricing[durationType]) || 0) : Math.max(1, Math.ceil((Number(body.customDays) || 1) * ((Number(ed.pricing.monthly) || 0) / 30)));
+      const total = unitPrice * count;
       if ((r.credits || 0) < total) return sendJson(res, 402, { error: 'Not enough credits. Need ' + total + ', available ' + (r.credits || 0) + '.' });
       r.credits = (r.credits || 0) - total;
       r.usedCredits = (r.usedCredits || 0) + total;
@@ -432,19 +576,22 @@ async function handle(req, res, url) {
       const created = [];
       for (let i = 0; i < count; i++) {
         let key = generateKey();
-        while (ed.keys.some((k) => k.key === key)) key = generateKey();
+        while (db.keys.some((k) => k.key === key)) key = generateKey();
+        const days = DURATION_MS[durationType] ? DURATION_DAYS[durationType] : (Number(body.customDays) || 1);
         const rec = {
-          key, status: 'active', durationType, edition,
-          durationDays: durationType === 'hourly' ? 1 : durationType === 'weekly' ? 7 : 30,
+          key, status: 'active', durationType: DURATION_MS[durationType] ? durationType : null,
+          durationDays: days, durationSeconds: days * 86400, edition, origin: edition,
           note: String(body.note || '').slice(0, 80), createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
-          createdBy: { type: 'reseller', id: r.id, name: r.name || r.username }
+          createdBy: { type: 'reseller', id: r.id, name: r.name || r.username }, usage: []
         };
-        ed.keys.push(rec);
+        logKeyUsage(rec, 'created', 'Generated by reseller @' + r.username + ' (' + edition + ' panel)', 'reseller:' + r.username);
+        db.keys.push(rec);
         created.push(publicKey(rec));
       }
-      recordTx(ed, r.id, 'key_generate', -total, r.credits, count + ' x ' + durationType + ' key(s) generated', 'reseller:' + r.username);
+      recordTx(ed, r.id, 'key_generate', -total, r.credits, count + ' x ' + (durationType || body.customDays + 'd') + ' key(s) generated', 'reseller:' + r.username);
+      logActivity(edition, 'reseller:@' + r.username, 'key_generate', count + ' key(s)', 'Duration ' + (durationType || body.customDays + ' days') + ' • -' + total + ' credits');
       saveDb();
-      return sendJson(res, 200, { ok: true, keys: created, credits: r.credits, pricing: ed.pricing });
+      return sendJson(res, 200, { ok: true, universal: true, keys: created, credits: r.credits, pricing: ed.pricing });
     }
     if (pathname === '/api/reseller/transactions' && method === 'GET') {
       const list = ed.transactions.filter((t) => t.resellerId === r.id).slice(0, 200);
@@ -457,13 +604,14 @@ async function handle(req, res, url) {
       if (next.length < 6) return sendJson(res, 400, { error: 'New password must be at least 6 characters.' });
       const h = hashPassword(next);
       r.salt = h.salt; r.passwordHash = h.hash;
+      logActivity(edition, 'reseller:@' + r.username, 'reseller_password', r.username, 'Reseller changed own password');
       saveDb();
       return sendJson(res, 200, { ok: true });
     }
     return sendJson(res, 404, { error: 'Not found' });
   }
 
-  // Admin login (global for both panels)
+  // ------------------------- Admin login (global) -------------------------
   if (pathname === '/api/admin/login' && method === 'POST') {
     const body = await readJson(req);
     if (String(body.password || '') !== ADMIN_PASSWORD) return sendJson(res, 401, { error: 'Wrong admin password.' });
@@ -472,32 +620,144 @@ async function handle(req, res, url) {
     return sendJson(res, 200, { ok: true, token });
   }
 
-  // Admin API (edition scoped)
+  // ------------------------- Admin API (edition scoped + universal keys) -------------------------
   if (pathname.startsWith('/api/admin/')) {
     if (!requireAdmin(req, res)) return;
 
+    // ---- Stats / analytics ----
+    if (pathname === '/api/admin/stats' && method === 'GET') {
+      return sendJson(res, 200, statsSnapshot(edition));
+    }
+
+    // ---- Activity log ----
+    if (pathname === '/api/admin/activity' && method === 'GET') {
+      const limit = Math.min(1000, Math.max(1, parseInt(url.searchParams.get('limit') || '200', 10) || 200));
+      const scope = url.searchParams.get('scope') || 'all';
+      const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+      let list = db.activityLog.slice();
+      if (scope === 'panel') list = list.filter((a) => a.edition === edition || a.edition === 'global');
+      if (q) list = list.filter((a) => (a.actor + ' ' + a.action + ' ' + a.target + ' ' + a.details + ' ' + a.edition).toLowerCase().includes(q));
+      return sendJson(res, 200, { edition, total: db.activityLog.length, activity: list.slice(0, limit) });
+    }
+
+    // ---- Universal license keys ----
     if (pathname === '/api/admin/keys' && method === 'GET') {
-      return sendJson(res, 200, { edition, keys: ed.keys.slice().reverse().map(publicKey) });
+      return sendJson(res, 200, { edition, universal: true, keys: db.keys.slice().reverse().map(publicKey) });
     }
     if (pathname === '/api/admin/keys' && method === 'POST') {
       const body = await readJson(req);
       const count = Math.min(100, Math.max(1, parseInt(body.count || 1, 10) || 1));
       const dtype = DURATION_MS[String(body.durationType || '').toLowerCase()] ? String(body.durationType).toLowerCase() : null;
-      const durationDays = dtype ? (dtype === 'hourly' ? 1 : dtype === 'weekly' ? 7 : 30) : Math.min(3650, Math.max(1, parseInt(body.durationDays || 30, 10) || 30));
+      const days = dtype ? DURATION_DAYS[dtype] : Math.min(3650, Math.max(1, parseInt(body.durationDays || 30, 10) || 30));
       const note = String(body.note || '').slice(0, 80);
       const created = [];
       for (let i = 0; i < count; i++) {
         let key = generateKey();
-        while (ed.keys.some((k) => k.key === key)) key = generateKey();
-        const rec = { key, status: 'active', durationDays, durationType: dtype, edition, note, createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null, createdBy: { type: 'admin', id: 'admin', name: 'Admin' } };
-        ed.keys.push(rec);
+        while (db.keys.some((k) => k.key === key)) key = generateKey();
+        const rec = {
+          key, status: 'active', durationDays: days, durationType: dtype,
+          durationSeconds: dtype ? DURATION_MS[dtype] / 1000 : days * 86400,
+          edition, origin: edition, note, createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
+          createdBy: { type: 'admin', id: 'admin', name: 'Admin' }, usage: []
+        };
+        logKeyUsage(rec, 'created', 'Generated from ' + edition + ' admin panel (universal key)', 'admin');
+        db.keys.push(rec);
         created.push(publicKey(rec));
       }
+      logActivity(edition, 'admin', 'key_generate', count + ' key(s)', (dtype || days + ' days') + ' • universal');
       saveDb();
-      return sendJson(res, 200, { ok: true, edition, keys: created });
+      return sendJson(res, 200, { ok: true, edition, universal: true, keys: created });
+    }
+    let km = /^\/api\/admin\/keys\/([^/]+)\/(disable|enable|reset|extend|reduce|history)$/.exec(pathname);
+    if (km && method === 'POST' && km[2] === 'history') {
+      const record = findKey(km[1]);
+      if (!record) return sendJson(res, 404, { error: 'Key not found.' });
+      const sessions = db.sessions.filter((s) => s.key === record.key).map((s) => ({ edition: s.edition, deviceId: s.deviceId, createdAt: s.createdAt, expiresAt: s.expiresAt }));
+      return sendJson(res, 200, { edition, universal: true, key: publicKey(record), sessions });
+    }
+    if (km && method === 'POST') {
+      const record = findKey(km[1]);
+      if (!record) return sendJson(res, 404, { error: 'Key not found.' });
+      const action = km[2];
+      if (action === 'disable') {
+        record.status = 'disabled';
+        logKeyUsage(record, 'disabled', 'Disabled from ' + edition + ' admin panel', 'admin');
+        logActivity(edition, 'admin', 'key_disable', record.key, 'Universal key disabled');
+      } else if (action === 'enable') {
+        record.status = 'active';
+        logKeyUsage(record, 'enabled', 'Enabled from ' + edition + ' admin panel', 'admin');
+        logActivity(edition, 'admin', 'key_enable', record.key, 'Universal key enabled');
+      } else if (action === 'reset') {
+        record.activatedAt = null; record.expiresAt = null; record.deviceId = null; record.lastUsedAt = null;
+        db.sessions = db.sessions.filter((s) => s.key !== record.key);
+        logKeyUsage(record, 'reset', 'Activation reset (device binding + expiry cleared)', 'admin');
+        logActivity(edition, 'admin', 'key_reset', record.key, 'Device binding and expiry cleared');
+      } else if (action === 'extend' || action === 'reduce') {
+        const body = await readJson(req);
+        const unit = String(body.unit || 'days').toLowerCase();
+        const unitSec = unit === 'seconds' ? 1 : unit === 'minutes' ? 60 : unit === 'hours' ? 3600 : unit === 'weeks' ? 7 * 86400 : unit === 'months' ? 30 * 86400 : 86400;
+        let amount = Math.abs(Number(body.amount) || 0);
+        if (!amount) return sendJson(res, 400, { error: 'Enter a valid amount.' });
+        const delta = (action === 'reduce' ? -1 : 1) * amount * unitSec;
+        if (record.activatedAt || record.expiresAt) {
+          if (!record.expiresAt) record.expiresAt = new Date(Date.now() + durationSecondsFor(record) * 1000).toISOString();
+          const current = new Date(record.expiresAt).getTime();
+          let next = current + delta * 1000;
+          if (action === 'reduce' && next <= Date.now()) next = Date.now() + 1000; // reduce below now = expired
+          record.expiresAt = new Date(Math.max(Date.now() + 1000, next)).toISOString();
+          syncSessionsForKey(record);
+          const label = (action === 'extend' ? 'Extended' : 'Reduced') + ' by ' + amount + ' ' + unit + ' → new expiry ' + record.expiresAt.slice(0, 19).replace('T', ' ');
+          logKeyUsage(record, action === 'extend' ? 'extended' : 'reduced', label, 'admin');
+          logActivity(edition, 'admin', 'key_' + action, record.key, label);
+        } else {
+          const totalSec = durationSecondsFor(record) + delta;
+          if (totalSec < 60) return sendJson(res, 400, { error: 'Duration cannot be reduced below 1 minute.' });
+          applyDuration(record, totalSec);
+          const label = (action === 'extend' ? 'Extended' : 'Reduced') + ' by ' + amount + ' ' + unit + ' → duration now ' + record.durationDays + ' day(s)';
+          logKeyUsage(record, action === 'extend' ? 'extended' : 'reduced', label + ' (before activation)', 'admin');
+          logActivity(edition, 'admin', 'key_' + action, record.key, label);
+        }
+      }
+      saveDb();
+      return sendJson(res, 200, { ok: true, edition, universal: true, key: publicKey(record) });
+    }
+    km = /^\/api\/admin\/keys\/([^/]+)\/expiry$/.exec(pathname);
+    if (km && method === 'POST') {
+      const record = findKey(km[1]);
+      if (!record) return sendJson(res, 404, { error: 'Key not found.' });
+      const body = await readJson(req);
+      let nextIso = null;
+      if (body.expiresAt) {
+        const t = new Date(body.expiresAt).getTime();
+        if (Number.isNaN(t)) return sendJson(res, 400, { error: 'Invalid expiry date/time.' });
+        nextIso = new Date(t).toISOString();
+      } else if (body.secondsFromNow != null) {
+        nextIso = new Date(Date.now() + Number(body.secondsFromNow) * 1000).toISOString();
+      } else if (body.minutesFromNow != null) {
+        nextIso = new Date(Date.now() + Number(body.minutesFromNow) * 60000).toISOString();
+      } else if (body.daysFromNow != null) {
+        nextIso = new Date(Date.now() + Number(body.daysFromNow) * 86400000).toISOString();
+      }
+      if (!nextIso) return sendJson(res, 400, { error: 'Provide expiresAt or secondsFromNow.' });
+      record.expiresAt = nextIso;
+      syncSessionsForKey(record);
+      logKeyUsage(record, 'expiry_changed', 'Expiry set to ' + nextIso.slice(0, 19).replace('T', ' '), 'admin');
+      logActivity(edition, 'admin', 'key_expiry', record.key, 'Expiry changed to ' + nextIso);
+      saveDb();
+      return sendJson(res, 200, { ok: true, edition, universal: true, key: publicKey(record) });
+    }
+    km = /^\/api\/admin\/keys\/([^/]+)$/.exec(pathname);
+    if (km && method === 'DELETE') {
+      const record = findKey(km[1]);
+      if (!record) return sendJson(res, 404, { error: 'Key not found.' });
+      db.keys = db.keys.filter((k) => k.key !== record.key);
+      db.sessions = db.sessions.filter((s) => s.key !== record.key);
+      logActivity(edition, 'admin', 'key_delete', record.key, 'Universal key deleted');
+      saveDb();
+      return sendJson(res, 200, { ok: true, edition });
     }
 
-    // ---- Reseller management (admin only) ----
+    // ---- Reseller management ----
     if (pathname === '/api/admin/resellers' && method === 'GET') {
       return sendJson(res, 200, { edition, resellers: ed.resellers.map(publicReseller), pricing: ed.pricing });
     }
@@ -515,33 +775,55 @@ async function handle(req, res, url) {
         id: newId('rs'), username, name: String(body.name || username).slice(0, 60), salt: h.salt, passwordHash: h.hash,
         credits, usedCredits: 0, allowedDurations: allowed.length ? allowed : ['hourly'],
         batchLimit: Math.min(100, Math.max(1, parseInt(body.batchLimit || 10, 10) || 10)),
-        status: 'active', note: String(body.note || '').slice(0, 120), createdAt: nowIso(), keysGenerated: 0,
-        edition
+        maxKeys: Math.max(0, parseInt(body.maxKeys || 0, 10) || 0),
+        status: 'active', note: String(body.note || '').slice(0, 120), createdAt: nowIso(), keysGenerated: 0, edition
       };
       ed.resellers.push(r);
       if (credits > 0) recordTx(ed, r.id, 'credit_add', credits, credits, 'Initial credits', 'admin');
+      logActivity(edition, 'admin', 'reseller_create', r.username, 'Created reseller • ' + credits + ' credits • maxKeys ' + r.maxKeys);
       saveDb();
       return sendJson(res, 200, { ok: true, edition, reseller: publicReseller(r) });
     }
-    let rm = /^\/api\/admin\/resellers\/([^/]+)$/.exec(pathname);
+    let rm = /^\/api\/admin\/resellers\/([^/]+)\/activity$/.exec(pathname);
+    if (rm && method === 'GET') {
+      const r = ed.resellers.find((x) => x.id === rm[1]);
+      if (!r) return sendJson(res, 404, { error: 'Reseller not found.' });
+      const keys = db.keys.filter((k) => k.createdBy && k.createdBy.type === 'reseller' && k.createdBy.id === r.id).slice().reverse().map(publicKey);
+      const transactions = ed.transactions.filter((t) => t.resellerId === r.id).slice(0, 300);
+      const uname = '@' + String(r.username).toLowerCase();
+      const log = db.activityLog.filter((a) => String(a.actor).toLowerCase().includes(uname) || (a.edition === edition && String(a.target).toLowerCase().includes(r.username.toLowerCase()))).slice(0, 200);
+      return sendJson(res, 200, { edition, reseller: publicReseller(r), keys, transactions, log });
+    }
+    rm = /^\/api\/admin\/resellers\/([^/]+)$/.exec(pathname);
     if (rm && method === 'PUT') {
       const r = ed.resellers.find((x) => x.id === rm[1]);
       if (!r) return sendJson(res, 404, { error: 'Reseller not found.' });
       const body = await readJson(req);
-      if (typeof body.name === 'string' && body.name.trim()) r.name = body.name.trim().slice(0, 60);
-      if (body.status === 'active' || body.status === 'disabled') r.status = body.status;
-      if (Array.isArray(body.allowedDurations)) r.allowedDurations = body.allowedDurations.filter((d) => DURATION_MS[d]);
-      if (body.batchLimit != null) r.batchLimit = Math.min(100, Math.max(1, parseInt(body.batchLimit, 10) || 10));
-      if (typeof body.note === 'string') r.note = body.note.slice(0, 120);
-      if (typeof body.password === 'string' && body.password.length >= 6) { const h = hashPassword(body.password); r.salt = h.salt; r.passwordHash = h.hash; }
+      const changes = [];
+      if (typeof body.username === 'string' && body.username.trim()) {
+        const nextUser = body.username.trim().toLowerCase();
+        if (!/^[a-z0-9_.-]{3,32}$/.test(nextUser)) return sendJson(res, 400, { error: 'Username must be 3-32 chars (a-z, 0-9, . _ -).' });
+        if (ed.resellers.some((x) => x.id !== r.id && String(x.username).toLowerCase() === nextUser)) return sendJson(res, 400, { error: 'Username already exists.' });
+        if (nextUser !== r.username) { changes.push('username ' + r.username + ' → ' + nextUser); r.username = nextUser; }
+      }
+      if (typeof body.name === 'string' && body.name.trim()) { r.name = body.name.trim().slice(0, 60); changes.push('name'); }
+      if (body.status === 'active' || body.status === 'disabled') { r.status = body.status; changes.push('status ' + body.status); }
+      if (Array.isArray(body.allowedDurations)) { r.allowedDurations = body.allowedDurations.filter((d) => DURATION_MS[d]); changes.push('durations ' + r.allowedDurations.join(',')); }
+      if (body.batchLimit != null) { r.batchLimit = Math.min(100, Math.max(1, parseInt(body.batchLimit, 10) || 10)); changes.push('batchLimit ' + r.batchLimit); }
+      if (body.maxKeys != null) { r.maxKeys = Math.max(0, parseInt(body.maxKeys, 10) || 0); changes.push('maxKeys ' + r.maxKeys); }
+      if (typeof body.note === 'string') { r.note = body.note.slice(0, 120); changes.push('note'); }
+      if (typeof body.password === 'string' && body.password.length >= 6) { const h = hashPassword(body.password); r.salt = h.salt; r.passwordHash = h.hash; changes.push('password reset'); }
+      logActivity(edition, 'admin', 'reseller_update', r.username, changes.join(', ') || 'details updated');
       saveDb();
       return sendJson(res, 200, { ok: true, reseller: publicReseller(r) });
     }
     if (rm && method === 'DELETE') {
       const idx = ed.resellers.findIndex((x) => x.id === rm[1]);
       if (idx < 0) return sendJson(res, 404, { error: 'Reseller not found.' });
+      const removed = ed.resellers[idx];
       ed.resellers.splice(idx, 1);
       for (const [tk, s] of resellerTokens) if (s.id === rm[1] && s.edition === edition) resellerTokens.delete(tk);
+      logActivity(edition, 'admin', 'reseller_delete', removed.username, 'Reseller deleted (generated keys stay valid)');
       saveDb();
       return sendJson(res, 200, { ok: true });
     }
@@ -555,6 +837,7 @@ async function handle(req, res, url) {
       if ((r.credits || 0) + amount < 0) return sendJson(res, 400, { error: 'Not enough credits to remove.' });
       r.credits = (r.credits || 0) + amount;
       recordTx(ed, r.id, amount > 0 ? 'credit_add' : 'credit_remove', amount, r.credits, String(body.note || '').slice(0, 120), 'admin');
+      logActivity(edition, 'admin', amount > 0 ? 'reseller_credit_add' : 'reseller_credit_remove', r.username, (amount > 0 ? '+' : '') + amount + ' credits • balance ' + r.credits + (body.note ? ' • ' + body.note : ''));
       saveDb();
       return sendJson(res, 200, { ok: true, reseller: publicReseller(r) });
     }
@@ -567,36 +850,15 @@ async function handle(req, res, url) {
           ed.pricing[t] = v;
         }
       }
+      logActivity(edition, 'admin', 'pricing_update', edition, 'hourly ' + ed.pricing.hourly + ' • weekly ' + ed.pricing.weekly + ' • monthly ' + ed.pricing.monthly);
       saveDb();
       return sendJson(res, 200, { ok: true, pricing: ed.pricing });
     }
     if (pathname === '/api/admin/transactions' && method === 'GET') {
       return sendJson(res, 200, { edition, transactions: ed.transactions.slice(0, 300) });
     }
-    let m = /^\/api\/admin\/keys\/([^/]+)\/(disable|enable|reset)$/.exec(pathname);
-    if (m && method === 'POST') {
-      const key = normalizeKey(decodeURIComponent(m[1]));
-      const record = ed.keys.find((k) => k.key === key);
-      if (!record) return sendJson(res, 404, { error: 'Key not found.' });
-      const action = m[2];
-      if (action === 'disable') record.status = 'disabled';
-      if (action === 'enable') record.status = 'active';
-      if (action === 'reset') {
-        record.activatedAt = null; record.expiresAt = null; record.deviceId = null;
-        ed.sessions = ed.sessions.filter((s) => s.key !== key);
-      }
-      saveDb();
-      return sendJson(res, 200, { ok: true, key: publicKey(record) });
-    }
-    m = /^\/api\/admin\/keys\/([^/]+)$/.exec(pathname);
-    if (m && method === 'DELETE') {
-      const key = normalizeKey(decodeURIComponent(m[1]));
-      ed.keys = ed.keys.filter((k) => k.key !== key);
-      ed.sessions = ed.sessions.filter((s) => s.key !== key);
-      saveDb();
-      return sendJson(res, 200, { ok: true });
-    }
 
+    // ---- Content manager ----
     if (pathname === '/api/admin/content' && method === 'GET') {
       return sendJson(res, 200, { edition, games: ed.games, sections: SECTIONS, ipas: ed.ipas || {} });
     }
@@ -623,10 +885,11 @@ async function handle(req, res, url) {
       };
       ed.games[game].sections[section].push(feature);
       ed.updatedAt = nowIso();
+      logActivity(edition, 'admin', 'feature_add', name, game + '/' + section + ' • ' + fileName);
       saveDb();
       return sendJson(res, 200, { ok: true, edition, feature, game, section });
     }
-    m = /^\/api\/admin\/content\/feature\/([^/]+)$/.exec(pathname);
+    let m = /^\/api\/admin\/content\/feature\/([^/]+)$/.exec(pathname);
     if (m && method === 'PUT') {
       const body = await readJson(req);
       const found = findFeature(ed, decodeURIComponent(m[1]));
@@ -645,17 +908,21 @@ async function handle(req, res, url) {
       }
       f.updatedAt = nowIso();
       ed.updatedAt = nowIso();
+      logActivity(edition, 'admin', 'feature_update', f.name, found.game + '/' + found.section + (typeof body.enabled === 'boolean' ? (' • ' + (body.enabled ? 'VISIBLE' : 'HIDDEN')) : ''));
       saveDb();
       return sendJson(res, 200, { ok: true, edition, feature: f, game: found.game, section: found.section });
     }
     if (m && method === 'DELETE') {
       const found = findFeature(ed, decodeURIComponent(m[1]));
       if (!found) return sendJson(res, 404, { error: 'Feature not found.' });
-      found.list.splice(found.idx, 1);
+      const removed = found.list.splice(found.idx, 1)[0];
       ed.updatedAt = nowIso();
+      logActivity(edition, 'admin', 'feature_delete', removed && removed.name || m[1], found.game + '/' + found.section);
       saveDb();
       return sendJson(res, 200, { ok: true });
     }
+
+    // ---- IPAs + app update ----
     if (pathname === '/api/admin/ipas' && method === 'GET') {
       return sendJson(res, 200, { edition, ipas: ed.ipas || {} });
     }
@@ -673,6 +940,7 @@ async function handle(req, res, url) {
         url: String(body.url || '').slice(0, 400),
         updatedAt: nowIso()
       };
+      logActivity(edition, 'admin', 'app_update_save', edition, 'v' + ed.appUpdate.version + ' build ' + ed.appUpdate.build + (ed.appUpdate.enabled ? ' • enabled' : ' • disabled'));
       saveDb();
       return sendJson(res, 200, { ok: true, edition, appUpdate: ed.appUpdate });
     }
@@ -694,11 +962,13 @@ async function handle(req, res, url) {
       fs.renameSync(tmp, finalPath);
       const stat = fs.statSync(finalPath);
       ed.ipas[game] = { game, fileName, version, notes, size: stat.size, enabled: true, updatedAt: nowIso() };
+      logActivity(edition, 'admin', 'ipa_upload', edition + '/' + game, fileName + ' • v' + version + ' • ' + (stat.size / 1048576).toFixed(1) + ' MB');
       saveDb();
       return sendJson(res, 200, { ok: true, edition, ipa: ed.ipas[game] });
     }
     if (im && method === 'DELETE') {
       ed.ipas[im[1]] = null;
+      logActivity(edition, 'admin', 'ipa_delete', edition + '/' + im[1], 'IPA removed from panel');
       saveDb();
       return sendJson(res, 200, { ok: true, edition });
     }
@@ -706,7 +976,7 @@ async function handle(req, res, url) {
     return sendJson(res, 404, { error: 'Not found' });
   }
 
-  // Public feature files
+  // ------------------------- Static / public files -------------------------
   if (pathname.startsWith('/files/') && method === 'GET') {
     const name = safeFileName(decodeURIComponent(pathname.slice('/files/'.length)));
     const target = path.join(FILES_DIR, name);
@@ -723,21 +993,18 @@ async function handle(req, res, url) {
     return;
   }
 
-  // Admin panel page (edition selected in the UI; /e/<edition>/admin opens it directly)
   if (method === 'GET' && (pathname === '/admin' || pathname === '/admin/' || pathname === '/admin.html')) {
     const page = fs.readFileSync(path.join(PUBLIC_DIR, 'admin.html'));
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': page.length, 'Cache-Control': 'no-store' });
     res.end(page);
     return;
   }
-  // Reseller dashboard page (per edition)
   if (method === 'GET' && (pathname === '/reseller' || pathname === '/reseller/' || pathname === '/reseller.html')) {
     const page = fs.readFileSync(path.join(PUBLIC_DIR, 'reseller.html'));
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': page.length, 'Cache-Control': 'no-store' });
     res.end(page);
     return;
   }
-  // Public IPA download page — both panels are listed
   if (method === 'GET' && (pathname === '/' || pathname === '/download' || pathname === '/index.html')) {
     const section = (editionKey) => {
       const ep = db.editions[editionKey];
@@ -781,5 +1048,5 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`MRCY External backend running: http://localhost:${PORT}`);
   console.log(`Admin dashboard: http://localhost:${PORT}/admin  (password: ${ADMIN_PASSWORD})`);
-  console.log('Panels: /e/3105/... (IPA 3105) and /e/3106/... (IPA 3106)');
+  console.log('Panels: /e/3105/... (IPA 3105) and /e/3106/... (IPA 3106) • Universal key system active');
 });
