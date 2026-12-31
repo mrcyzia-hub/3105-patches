@@ -210,15 +210,18 @@ enum PatchProjectLibrary {
             packageID: summary.packageID,
             fileManager: fileManager
         )
-        if let occupiedPath = overlappingTargetPath(
-            in: decoded.project,
-            excludingPackageID: summary.packageID,
-            fileManager: fileManager
-        ) {
-            if decoded.project.isPrivate, !authorCopy {
+        // Importing never fails because another project references the same target.
+        // Target ownership is resolved centrally at apply time (PatchTransaction.apply
+        // releases any conflicting applied project and restores the original first).
+        if decoded.project.isPrivate, !authorCopy {
+            let occupiedPath = overlappingTargetPath(
+                in: decoded.project,
+                excludingPackageID: summary.packageID,
+                fileManager: fileManager
+            )
+            if occupiedPath != nil {
                 throw PatchPackageError.privateOperationFailed
             }
-            throw PatchPackageError.targetOccupied(occupiedPath)
         }
         let previousData = try existingURL.map { try readPackage(at: $0) }
         let originURL = try originFileURL(
