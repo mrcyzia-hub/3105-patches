@@ -43,7 +43,7 @@ const FILES_DIR = path.join(DATA_DIR, 'files');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const GAMES = ['normal', 'max'];
-const SECTIONS = ['aim', 'hologram', 'skin'];
+const SECTIONS = ['app', 'hologram', 'skin', 'extras'];
 const EDITIONS = ['3105', '3106'];
 const DEFAULT_EDITION = '3106';
 const EDITION_LABELS = { '3105': 'IPA 3105', '3106': 'IPA 3106' };
@@ -61,8 +61,8 @@ function nowIso() { return new Date().toISOString(); }
 function defaultEdition() {
   return {
     games: {
-      normal: { title: 'Free Fire Normal', sections: { aim: [], hologram: [], skin: [] } },
-      max: { title: 'Free Fire MAX', sections: { aim: [], hologram: [], skin: [] } }
+      normal: { title: 'Free Fire Normal', sections: { app: [], hologram: [], skin: [], extras: [] } },
+      max: { title: 'Free Fire MAX', sections: { app: [], hologram: [], skin: [], extras: [] } }
     },
     ipas: { normal: null, max: null },
     appUpdate: { enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null },
@@ -171,24 +171,32 @@ function normalizeKeys(list) {
   }
   return out;
 }
+function normalizeFeatureList(list) {
+  return (Array.isArray(list) ? list : []).filter((f) => f && typeof f === 'object').map((f) => ({
+    id: String(f.id || ('f_' + crypto.randomBytes(5).toString('hex'))),
+    name: String(f.name || 'Unnamed'),
+    subtitle: String(f.subtitle || ''),
+    icon: String(f.icon || ''),
+    fileName: String(f.fileName || ''),
+    size: Number(f.size || 0),
+    enabled: f.enabled !== false,
+    updatedAt: f.updatedAt || nowIso()
+  }));
+}
 function normalizeEdition(src) {
   const base = defaultEdition();
   src = src && typeof src === 'object' ? src : {};
   for (const g of GAMES) {
     const gsrc = src.games && src.games[g] ? src.games[g] : {};
     base.games[g].title = gsrc.title || base.games[g].title;
+    const srcSections = gsrc.sections && typeof gsrc.sections === 'object' ? gsrc.sections : {};
     for (const s of SECTIONS) {
-      const list = gsrc.sections && Array.isArray(gsrc.sections[s]) ? gsrc.sections[s] : [];
-      base.games[g].sections[s] = list.filter((f) => f && typeof f === 'object').map((f) => ({
-        id: String(f.id || ('f_' + crypto.randomBytes(5).toString('hex'))),
-        name: String(f.name || 'Unnamed'),
-        subtitle: String(f.subtitle || ''),
-        icon: String(f.icon || ''),
-        fileName: String(f.fileName || ''),
-        size: Number(f.size || 0),
-        enabled: f.enabled !== false,
-        updatedAt: f.updatedAt || nowIso()
-      }));
+      const list = Array.isArray(srcSections[s]) ? srcSections[s] : [];
+      base.games[g].sections[s] = normalizeFeatureList(list);
+    }
+    // Legacy migration: the old "aim" (Aimbot) section becomes "App".
+    if (!base.games[g].sections.app.length && Array.isArray(srcSections.aim) && srcSections.aim.length) {
+      base.games[g].sections.app = normalizeFeatureList(srcSections.aim);
     }
   }
   const srcIpas = src.ipas && typeof src.ipas === 'object' ? src.ipas : {};

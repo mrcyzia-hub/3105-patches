@@ -150,13 +150,19 @@ function start(ctx) {
   const btn = (text, data) => ({ text, callback_data: String(data).slice(0, 64) });
   const CANCEL_ROW = [btn('✖ Cancel', 'c:cancel')];
 
-  function mainKeyboard() {
+  const CATEGORIES = [
+    { id: 'app', title: 'App', icon: '📱' },
+    { id: 'hologram', title: 'Hologram', icon: '💠' },
+    { id: 'skin', title: 'Mod Skin', icon: '👕' },
+    { id: 'extras', title: 'Extras', icon: '🧩' }
+  ];
+  function catMeta(sec) { return CATEGORIES.find((c) => c.id === sec) || { id: sec, title: sec, icon: '📦' }; }
+  function catDefaultIcon(sec) { return sec === 'skin' ? 'tshirt.fill' : sec === 'hologram' ? 'cube.transparent' : 'square.grid.2x2.fill'; }
+  function versionsKeyboard() {
     return [
-      [btn('📊 Dashboard', 'menu:stats'), btn('🔑 Keys', 'menu:keys')],
-      [btn('➕ Generate Keys', 'gen:start'), btn('👥 Users & Devices', 'menu:users')],
-      [btn('🏪 Resellers', 'menu:resellers'), btn('📦 Content', 'menu:content')],
-      [btn('📱 IPAs & Updates', 'menu:ipas'), btn('📜 Activity', 'activity:0')],
-      [btn('💰 Pricing', 'pricing:start'), btn('🛡 Admins', 'menu:admins')]
+      [btn('📱 3105', 'v:3105'), btn('📱 3106', 'v:3106')],
+      [btn('📊 Stats', 'menu:stats'), btn('🔑 Keys', 'keys:all:0')],
+      [btn('🔄 Refresh', 'menu:main')]
     ];
   }
 
@@ -417,42 +423,102 @@ function start(ctx) {
     if (messageId) await edit(chatId, messageId, lines.join('\n'), kb); else await send(chatId, lines.join('\n'), kb);
   }
 
-  // ---------- Content ----------
-  function featureSummary(f) {
-    return `${f.enabled !== false ? '✅' : '⬜️'} <b>${esc(f.name)}</b>\n${esc(f.subtitle || '-')} • ${esc(f.fileName)} • ${(Number(f.size) / 1024).toFixed(1)} KB`;
+  // ---------- Content (Version → Category → Import / Add New Feature) ----------
+  function featureCount(e, sec, g) { return ((e.games[g] && e.games[g].sections[sec]) || []).length; }
+  function versionHomeText(ed) {
+    const e = ctx.getDb().editions[ed];
+    const lines = [];
+    lines.push(`🛡 <b>VERSION ${ed} — CONTROL PANEL</b>`);
+    lines.push('');
+    lines.push(`🔥 Free Fire Normal IPA: ${e.ipas.normal ? 'v' + esc(e.ipas.normal.version || '-') : '<i>not uploaded</i>'}  •  👑 Free Fire MAX IPA: ${e.ipas.max ? 'v' + esc(e.ipas.max.version || '-') : '<i>not uploaded</i>'}`);
+    lines.push('');
+    lines.push('📂 <b>Categories</b>');
+    for (const c of CATEGORIES) {
+      lines.push(`${c.icon} <b>${c.title}</b> — 🔥 Normal: ${featureCount(e, c.id, 'normal')} • 👑 MAX: ${featureCount(e, c.id, 'max')}`);
+    }
+    lines.push('');
+    lines.push('⚙️ <b>System</b>: universal keys, users &amp; devices, resellers, IPAs &amp; updates, pricing, activity, admins');
+    return lines.join('\n');
   }
-  async function showContentPanels(chatId, messageId) {
-    const kb = [[btn('📱 3105 Panel', 'ct:panel:3105')], [btn('📱 3106 Panel', 'ct:panel:3106')], [btn('🏠 Main Menu', 'menu:main')]];
-    const text = '📦 <b>Content Manager</b>\nChoose a panel:';
+  function versionHomeKeyboard(ed) {
+    return [
+      [btn('📱 App', `cat:${ed}:app`), btn('💠 Hologram', `cat:${ed}:hologram`)],
+      [btn('👕 Mod Skin', `cat:${ed}:skin`), btn('🧩 Extras', `cat:${ed}:extras`)],
+      [btn('🔑 Keys', 'keys:all:0'), btn('👥 Users & Devices', 'menu:users')],
+      [btn('🏪 Resellers', `rsl:${ed}:0`), btn('📱 IPAs & Updates', `ipa:panel:${ed}`)],
+      [btn('💰 Pricing', `pr:panel:${ed}`), btn('📜 Activity', 'activity:0')],
+      [btn('🛡 Admins', 'menu:admins'), btn('🏠 Versions', 'menu:main')]
+    ];
+  }
+  async function showVersionHome(chatId, messageId, ed) {
+    const text = versionHomeText(ed);
+    const kb = versionHomeKeyboard(ed);
     if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
   }
-  async function showContentGames(chatId, messageId, ed) {
-    const kb = [[btn('🔥 Free Fire Normal', `ct:game:${ed}:normal`), btn('👑 Free Fire MAX', `ct:game:${ed}:max`)], [btn('◀ Back', 'menu:content'), btn('🏠 Menu', 'menu:main')]];
-    if (messageId) await edit(chatId, messageId, `📦 <b>Content — ${ed} Panel</b>\nChoose a game:`, kb); else await send(chatId, `📦 <b>Content — ${ed} Panel</b>\nChoose a game:`, kb);
-  }
-  async function showContentSections(chatId, messageId, ed, g) {
-    const kb = [[btn('🎯 Aimbot', `ct:sec:${ed}:${g}:aim`), btn('💠 Hologram', `ct:sec:${ed}:${g}:hologram`)], [btn('👕 Mode Skin', `ct:sec:${ed}:${g}:skin`)], [btn('◀ Back', `ct:panel:${ed}`), btn('🏠 Menu', 'menu:main')]];
-    if (messageId) await edit(chatId, messageId, `📦 <b>Content — ${ed} / ${g === 'max' ? 'Free Fire MAX' : 'Free Fire Normal'}</b>\nChoose a section:`, kb); else await send(chatId, `📦 <b>Content — ${ed} / ${g}</b>\nChoose a section:`, kb);
-  }
-  async function showFeatures(chatId, messageId, ed, g, s) {
+  function categoryText(ed, sec, g) {
     const e = ctx.getDb().editions[ed];
-    const list = e.games[g].sections[s] || [];
-    const rows = list.map((f) => ([btn(`${f.enabled !== false ? '✅' : '⬜️'} ${f.name} — ${(Number(f.size) / 1024).toFixed(0)}KB`, `ct:f:${ed}:${g}:${s}:${f.id}`)]));
-    rows.push([btn('➕ Add Feature', `ct:add:${ed}:${g}:${s}`)]);
-    rows.push([btn('◀ Back', `ct:game:${ed}:${g}`), btn('🔄 Refresh', `ct:sec:${ed}:${g}:${s}`), btn('🏠 Menu', 'menu:main')]);
-    const text = `📦 <b>${ed} / ${g === 'max' ? 'Free Fire MAX' : 'Free Fire Normal'} / ${s}</b>\n${list.length} feature(s). Tap a feature to toggle / delete:`;
-    if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
+    const meta = catMeta(sec);
+    const list = (e.games[g].sections[sec]) || [];
+    return `${meta.icon} <b>${meta.title} — Version ${ed}</b>\nGame: ${g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'}\nFeatures: <b>${list.length}</b>\n\nTap a feature to open it (edit / hide / delete), or tap 📥 Import to add a new feature.`;
   }
-  async function showFeature(chatId, messageId, ed, g, s, fid) {
+  function categoryKeyboard(ed, sec, g) {
     const e = ctx.getDb().editions[ed];
-    const f = (e.games[g].sections[s] || []).find((x) => x.id === fid);
-    if (!f) { await answer('', 'Feature not found'); return; }
+    const na = featureCount(e, sec, 'normal'), ma = featureCount(e, sec, 'max');
+    const list = (e.games[g].sections[sec]) || [];
+    const rows = [];
+    rows.push([
+      btn(`${g === 'normal' ? '• ' : ''}🔥 Free Fire Normal (${na})`, `catg:${ed}:${sec}:normal`),
+      btn(`${g === 'max' ? '• ' : ''}👑 Free Fire MAX (${ma})`, `catg:${ed}:${sec}:max`)
+    ]);
+    list.slice(0, 12).forEach((f) => {
+      rows.push([btn(`${f.enabled !== false ? '✅' : '⬜️'} ${String(f.name).slice(0, 32)} • ${(Number(f.size) / 1024).toFixed(0)}KB`, `catf:${ed}:${sec}:${g}:${f.id}`)]);
+    });
+    rows.push([btn('📥 Import', `imp:${ed}:${sec}:${g}`), btn('🔄 Refresh', `catg:${ed}:${sec}:${g}`)]);
+    rows.push([btn(`◀ Version ${ed}`, `v:${ed}`), btn('🏠 Versions', 'menu:main')]);
+    return { text: categoryText(ed, sec, g), kb: rows };
+  }
+  async function showCategory(chatId, messageId, ed, sec, g) {
+    const { text, kb } = categoryKeyboard(ed, sec, g);
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  async function showImport(chatId, messageId, ed, sec, g) {
+    const meta = catMeta(sec);
+    const text = `📥 <b>Import — ${meta.icon} ${meta.title}</b>\nVersion <b>${ed}</b> • ${g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'}\n\nChoose an action:`;
     const kb = [
-      [btn(f.enabled !== false ? '🙈 Hide from app' : '👁 Show in app', `ct:tog:${ed}:${g}:${s}:${fid}`)],
-      [btn('🗑 Delete Feature', `ct:delc:${ed}:${g}:${s}:${fid}`)],
-      [btn('◀ Back', `ct:sec:${ed}:${g}:${s}`), btn('🏠 Menu', 'menu:main')]
+      [btn('➕ Add New Feature', `addf:${ed}:${sec}:${g}`)],
+      [btn('✏️ Manage Existing', `catg:${ed}:${sec}:${g}`), btn('◀ Back', `catg:${ed}:${sec}:${g}`)],
+      [btn('🏠 Versions', 'menu:main')]
     ];
-    const text = `${featureSummary(f)}\n\n<i>Panel ${ed} • ${g} • ${s}</i>`;
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  function findFeatureById(ed, sec, g, fid) {
+    const e = ctx.getDb().editions[ed];
+    return ((e.games[g].sections[sec]) || []).find((x) => x.id === fid) || null;
+  }
+  function featureDetailText(f, ed, sec, g) {
+    const meta = catMeta(sec);
+    return `${meta.icon} <b>${esc(f.name)}</b>\n` +
+      `Version: <b>${ed}</b> • ${g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'} • ${meta.title}\n\n` +
+      `📝 <b>Description</b>\n${esc(f.subtitle || '(no description)')}\n\n` +
+      `📎 <b>File</b>: <code>${esc(f.fileName)}</code> • ${(Number(f.size) / 1024).toFixed(1)} KB\n` +
+      `${f.enabled !== false ? '🟢 Visible in app' : '🔴 Hidden from app'} • updated ${esc(fmtDate(f.updatedAt))}`;
+  }
+  function featureDetailKeyboard(ed, sec, g, fid) {
+    const f = findFeatureById(ed, sec, g, fid);
+    const visible = f ? f.enabled !== false : true;
+    return [
+      [btn('✏️ Edit Name', `ef:${ed}:${sec}:${g}:${fid}:name`), btn('✏️ Edit Description', `ef:${ed}:${sec}:${g}:${fid}:desc`)],
+      [btn('📎 Replace File', `ef:${ed}:${sec}:${g}:${fid}:file`), btn(g === 'normal' ? '🔁 Move to Free Fire MAX' : '🔁 Move to Free Fire Normal', `fg:${ed}:${sec}:${g}:${fid}`)],
+      [btn(visible ? '🙈 Hide from app' : '👁 Show in app', `ftog:${ed}:${sec}:${g}:${fid}`)],
+      [btn('🗑 Delete Feature', `fdelc:${ed}:${sec}:${g}:${fid}`)],
+      [btn('◀ Back', `catg:${ed}:${sec}:${g}`), btn('🏠 Versions', 'menu:main')]
+    ];
+  }
+  async function showFeatureDetail(chatId, messageId, ed, sec, g, fid) {
+    const f = findFeatureById(ed, sec, g, fid);
+    if (!f) { await send(chatId, 'Feature not found.', [[btn('◀ Back', `catg:${ed}:${sec}:${g}`)]]); return; }
+    const text = featureDetailText(f, ed, sec, g);
+    const kb = featureDetailKeyboard(ed, sec, g, fid);
     if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
   }
 
@@ -591,9 +657,21 @@ function start(ctx) {
 
   // ---------- Main menu ----------
   async function showMain(chatId, messageId) {
-    const text = `👋 <b>Welcome to the Demon External control bot</b>\n\n${statsText()}\n\nChoose an action:`;
-    if (messageId) await edit(chatId, messageId, text, mainKeyboard()); else await send(chatId, text, mainKeyboard());
+    const db = ctx.getDb();
+    const lines = [];
+    lines.push('👋 <b>DEMON EXTERNAL — UNIVERSAL CONTROL BOT</b>');
+    lines.push('');
+    lines.push('Select the version you want to manage:');
+    lines.push('');
+    lines.push('📱 <b>3105</b> — App / Hologram / Mod Skin / Extras');
+    lines.push('📱 <b>3106</b> — App / Hologram / Mod Skin / Extras');
+    lines.push('');
+    lines.push(`📊 Universal keys: <b>${db.keys.length}</b> total — one key works on both 3105 and 3106 apps.`);
+    lines.push('🔐 All management is done with the buttons below.');
+    const text = lines.join('\n');
+    if (messageId) await edit(chatId, messageId, text, versionsKeyboard()); else await send(chatId, text, versionsKeyboard());
   }
+
   function unauthText() {
     return '🔒 <b>Unauthorized</b>\nThis is a private admin bot.\nSend <code>/auth &lt;admin password&gt;</code> in this chat to pair your Telegram account.';
   }
@@ -646,7 +724,7 @@ function start(ctx) {
     if (command === '/start' || command === '/menu' || command === '/help') {
       clearSession(userId);
       if (command === '/help') {
-        await send(chatId, '<b>Commands</b>\n/start — main menu\n/menu — main menu\n/stats — dashboard stats\n/keys — universal keys\n/users — users &amp; devices\n/resellers — resellers\n/content — content manager\n/ipas — IPAs &amp; updates\n/activity — activity log\n/admins — bot admins\n/auth &lt;password&gt; — pair this account\n/logout — unpair this account\n/cancel — cancel current input\n/id — show your Telegram ID');
+        await send(chatId, '<b>Commands</b>\n/start — main menu (select 3105 / 3106)\n/menu — main menu\n/stats — dashboard stats\n/keys — universal keys\n/key &lt;KEY&gt; — key details\n/gen — generate universal keys\n/users — users &amp; devices\n/resellers — resellers\n/newreseller — create reseller\n/content — categories (App / Hologram / Mod Skin / Extras)\n/ipas — IPAs &amp; app updates\n/pricing — reseller pricing\n/activity — activity log\n/admins — bot admins\n/auth &lt;password&gt; — pair this account\n/logout — unpair this account\n/cancel — cancel current input\n/id — show your Telegram ID');
         return;
       }
       await showMain(chatId, null);
@@ -656,7 +734,7 @@ function start(ctx) {
     if (command === '/keys') { clearSession(userId); await showKeys(chatId, null, 'all', 0); return; }
     if (command === '/users' || command === '/devices') { clearSession(userId); await showUsers(chatId, null, 0); return; }
     if (command === '/resellers') { clearSession(userId); await showResellersPanel(chatId, null); return; }
-    if (command === '/content') { clearSession(userId); await showContentPanels(chatId, null); return; }
+    if (command === '/content') { clearSession(userId); await showMain(chatId, null); return; }
     if (command === '/ipas') { clearSession(userId); await showIpaPanels(chatId, null); return; }
     if (command === '/activity') { clearSession(userId); await showActivity(chatId, null, 0); return; }
     if (command === '/admins') { clearSession(userId); await showAdmins(chatId, null, userId); return; }
@@ -680,25 +758,43 @@ function start(ctx) {
   async function handleDocument(msg, s, chatId, userId) {
     const doc = msg.document;
     const fileSize = Number(doc.file_size) || 0;
-    if (s.flow === 'feature_add') {
-      if (!/\.(3105|3106)$/i.test(doc.file_name || '')) { await send(chatId, '❌ File must be a .3105 or .3106 package.', [[btn('✖ Cancel', 'c:cancel')]]); return true; }
+    if (s.flow === 'feat_add') {
+      if (s.step !== 'file') return false;
       if (fileSize > 20 * 1024 * 1024) { await send(chatId, '❌ File is larger than the 20 MB Telegram bot limit.', [[btn('✖ Cancel', 'c:cancel')]]); return true; }
       try {
         await send(chatId, '📥 Downloading feature file…');
         const gf = await api('getFile', { file_id: doc.file_id });
         if (!gf.ok) throw new Error(gf.description || 'getFile failed');
-        const db = ctx.getDb();
-        const e = db.editions[s.data.ed];
         const id = 'f_' + require('crypto').randomBytes(6).toString('hex');
-        const fileName = ctx.featureStoredName(s.data.ed, id, doc.file_name || 'feature.3105');
+        const origName = String(doc.file_name || 'feature.3105');
+        const fileName = ctx.featureStoredName(s.data.ed, id, origName);
         const size = await downloadToFile(gf.result.file_path, path.join(ctx.FILES_DIR, fileName));
-        const feature = { id, name: s.data.name, subtitle: s.data.subtitle || '', icon: s.data.icon || '', fileName, size, enabled: true, updatedAt: ctx.nowIso() };
-        e.games[s.data.g].sections[s.data.s].push(feature);
-        e.updatedAt = ctx.nowIso();
-        ctx.logActivity(s.data.ed, 'admin:telegram', 'feature_add', feature.name, `${s.data.g}/${s.data.s} • ${fileName}`);
+        s.data.fid = id; s.data.fileName = fileName; s.data.size = size; s.step = 'game';
+        await send(chatId, `✅ File uploaded (${(size / 1024).toFixed(1)} KB)\n📎 <code>${esc(fileName)}</code>\n\n<b>Step 4/4 — Select Game Version</b>` + `\n${catMeta(s.data.sec).icon} ${catMeta(s.data.sec).title} • Version ${s.data.ed}`, [
+          [btn('🔥 Free Fire Normal', 'faddg:normal'), btn('👑 Free Fire MAX', 'faddg:max')],
+          CANCEL_ROW
+        ]);
+      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Versions', 'menu:main')]]); }
+      return true;
+    }
+    if (s.flow === 'feat_edit') {
+      if (s.step !== 'file') return false;
+      if (fileSize > 20 * 1024 * 1024) { await send(chatId, '❌ File is larger than the 20 MB Telegram bot limit.', [[btn('✖ Cancel', 'c:cancel')]]); return true; }
+      try {
+        const d = s.data;
+        const f = findFeatureById(d.ed, d.sec, d.g, d.fid);
+        if (!f) { clearSession(userId); await send(chatId, 'Feature not found.'); return true; }
+        await send(chatId, '📥 Downloading new file…');
+        const gf = await api('getFile', { file_id: doc.file_id });
+        if (!gf.ok) throw new Error(gf.description || 'getFile failed');
+        const fileName = ctx.featureStoredName(d.ed, f.id, String(doc.file_name || f.fileName || 'feature.3105'));
+        const size = await downloadToFile(gf.result.file_path, path.join(ctx.FILES_DIR, fileName));
+        f.fileName = fileName; f.size = size; f.updatedAt = ctx.nowIso();
+        ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
+        ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, `${d.g}/${d.sec} • file replaced ${fileName}`);
         ctx.saveDb(); clearSession(userId);
-        await send(chatId, `✅ Feature added to ${s.data.ed} / ${s.data.g} / ${s.data.s}:\n<b>${esc(feature.name)}</b> • ${esc(fileName)} • ${(size / 1024).toFixed(1)} KB`, [[btn('📦 Content Menu', `ct:sec:${s.data.ed}:${s.data.g}:${s.data.s}`), btn('🏠 Main Menu', 'menu:main')]]);
-      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Main Menu', 'menu:main')]]); }
+        await send(chatId, '✅ File replaced.\n\n' + featureDetailText(f, d.ed, d.sec, d.g), featureDetailKeyboard(d.ed, d.sec, d.g, f.id));
+      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Versions', 'menu:main')]]); }
       return true;
     }
     if (s.flow === 'ipa_upload') {
@@ -924,18 +1020,27 @@ function start(ctx) {
       return true;
     }
 
-    // ----- Feature add (name/subtitle steps; document handled in handleDocument) -----
-    if (s.flow === 'feature_add') {
-      if (s.step === 'name') {
-        d.name = text.slice(0, 80); s.step = 'subtitle';
-        await send(chatId, 'Send a short subtitle for the feature (or <code>-</code> to skip):'); return true;
-      }
-      if (s.step === 'subtitle') {
-        d.subtitle = text === '-' ? '' : text.slice(0, 120); s.step = 'file';
-        await send(chatId, 'Now send the patch/feature file as a document (<code>.3105</code> or <code>.3106</code>, max 20 MB).'); return true;
-      }
-      if (s.step === 'file') { await send(chatId, 'Please send the feature file as a Telegram document.'); return true; }
+    // ----- New feature (name → description → file → game select) -----
+    if (s.flow === 'feat_add') {
+      if (s.step === 'name') { d.name = text.slice(0, 80); s.step = 'desc'; await send(chatId, '📝 Step 2/4 — Send a <b>description</b> for this feature (or <code>-</code> to skip):', [CANCEL_ROW]); return true; }
+      if (s.step === 'desc') { d.desc = text === '-' ? '' : text.slice(0, 300); s.step = 'file'; await send(chatId, '📎 Step 3/4 — Now send the <b>feature file</b> as a Telegram document (any file, max 20 MB).', [CANCEL_ROW]); return true; }
+      if (s.step === 'file') { await send(chatId, 'Please send the feature file as a Telegram document.', [CANCEL_ROW]); return true; }
+      if (s.step === 'game') { await send(chatId, 'Please choose the Game Version using the buttons above.', [[btn('🔥 Free Fire Normal', 'faddg:normal'), btn('👑 Free Fire MAX', 'faddg:max')], CANCEL_ROW]); return true; }
       return false;
+    }
+    if (s.flow === 'feat_edit') {
+      const f = findFeatureById(d.ed, d.sec, d.g, d.fid);
+      if (!f) { clearSession(userId); await send(chatId, 'Feature not found.'); return true; }
+      if (s.step === 'name') { f.name = text.slice(0, 80); }
+      else if (s.step === 'desc') { f.subtitle = text === '-' ? '' : text.slice(0, 300); }
+      else if (s.step === 'file') { await send(chatId, 'Please send the new file as a Telegram document.', [CANCEL_ROW]); return true; }
+      else return false;
+      f.updatedAt = ctx.nowIso();
+      ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
+      ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, `${d.g}/${d.sec} • edited ${s.step}`);
+      ctx.saveDb(); clearSession(userId);
+      await send(chatId, '✅ Feature updated.\n\n' + featureDetailText(f, d.ed, d.sec, d.g), featureDetailKeyboard(d.ed, d.sec, d.g, f.id));
+      return true;
     }
 
     // ----- IPA upload (version → notes → document/url) -----
@@ -1017,7 +1122,7 @@ function start(ctx) {
     const data = String(q.data || '');
     const parts = data.split(':');
 
-    if (data === 'c:cancel') { clearSession(userId); await answer(q.id, 'Cancelled'); await showMain(chatId, messageId); return; }
+    if (data === 'c:cancel') { const _s = getSession(userId); if (_s && _s.flow === 'feat_add' && _s.step === 'game' && _s.data && _s.data.fileName) { try { fs.unlinkSync(path.join(ctx.FILES_DIR, _s.data.fileName)); } catch (e) {} } clearSession(userId); await answer(q.id, 'Cancelled'); await showMain(chatId, messageId); return; }
     if (data === 'noop') { await answer(q.id, ''); return; }
     if (!isAdmin(userId)) { await answer(q.id, 'Unauthorized'); await send(chatId, unauthText()); return; }
     await answer(q.id, '');
@@ -1214,47 +1319,102 @@ function start(ctx) {
         return;
       }
 
-      // Content
-      if (data === 'menu:content') { await showContentPanels(chatId, messageId); return; }
-      if (parts[0] === 'ct' && parts[1] === 'panel') { await showContentGames(chatId, messageId, parts[2]); return; }
-      if (parts[0] === 'ct' && parts[1] === 'game') { await showContentSections(chatId, messageId, parts[2], parts[3]); return; }
-      if (parts[0] === 'ct' && parts[1] === 'sec') { await showFeatures(chatId, messageId, parts[2], parts[3], parts[4]); return; }
-      if (parts[0] === 'ct' && parts[1] === 'f') { await showFeature(chatId, messageId, parts[2], parts[3], parts[4], parts[5]); return; }
-      if (parts[0] === 'ct' && parts[1] === 'tog') {
-        const ed = ctx.getDb().editions[parts[2]];
-        const f = (ed.games[parts[3]].sections[parts[4]] || []).find((x) => x.id === parts[5]);
-        if (f) {
-          f.enabled = f.enabled === false;
-          f.updatedAt = ctx.nowIso();
-          ed.updatedAt = ctx.nowIso();
-          ctx.logActivity(parts[2], 'admin:telegram', 'feature_update', f.name, parts[3] + '/' + parts[4] + ' • ' + (f.enabled ? 'VISIBLE' : 'HIDDEN'));
-          ctx.saveDb();
-          await showFeature(chatId, messageId, parts[2], parts[3], parts[4], parts[5]);
-        }
+      // ----- Version / Category content management -----
+      if (parts[0] === 'v') { clearSession(userId); await showVersionHome(chatId, messageId, parts[1]); return; }
+      if (parts[0] === 'cat') { clearSession(userId); await showCategory(chatId, messageId, parts[1], parts[2], 'normal'); return; }
+      if (parts[0] === 'catg') { clearSession(userId); await showCategory(chatId, messageId, parts[1], parts[2], parts[3]); return; }
+      if (parts[0] === 'imp') { clearSession(userId); await showImport(chatId, messageId, parts[1], parts[2], parts[3]); return; }
+      if (parts[0] === 'addf') {
+        clearSession(userId);
+        setSession(userId, 'feat_add', 'name', { ed: parts[1], sec: parts[2], g: parts[3] });
+        const meta = catMeta(parts[2]);
+        await edit(chatId, messageId, `➕ <b>Add New Feature</b>\n${meta.icon} ${meta.title} • Version ${parts[1]} • ${parts[3] === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'}\n\n📝 Step 1/4 — Send the <b>Feature Name</b>:`, [CANCEL_ROW]);
         return;
       }
-      if (parts[0] === 'ct' && parts[1] === 'delc') {
-        await edit(chatId, messageId, '🗑 Delete this feature?', [
-          [btn('✅ Yes, delete', `ct:del:${parts[2]}:${parts[3]}:${parts[4]}:${parts[5]}`), btn('✖ Cancel', `ct:f:${parts[2]}:${parts[3]}:${parts[4]}:${parts[5]}`)]
+      if (parts[0] === 'faddg') {
+        const s = getSession(userId);
+        if (!s || s.flow !== 'feat_add' || s.step !== 'game') { await edit(chatId, messageId, 'Session expired. Start again from 📥 Import.', [[btn('🏠 Versions', 'menu:main')]]); return; }
+        const g = parts[1] === 'max' ? 'max' : 'normal';
+        const d = s.data;
+        const db = ctx.getDb();
+        const e = db.editions[d.ed];
+        const feature = { id: d.fid, name: d.name, subtitle: d.desc || '', icon: catDefaultIcon(d.sec), fileName: d.fileName, size: d.size, enabled: true, updatedAt: ctx.nowIso() };
+        const list = e.games[g].sections[d.sec] || (e.games[g].sections[d.sec] = []);
+        list.push(feature);
+        e.updatedAt = ctx.nowIso();
+        ctx.logActivity(d.ed, 'admin:telegram', 'feature_add', feature.name, `${g}/${d.sec} • ${feature.fileName}`);
+        ctx.saveDb(); clearSession(userId);
+        const meta = catMeta(d.sec);
+        await edit(chatId, messageId, `✅ <b>Feature added!</b>\n\n${meta.icon} ${meta.title} • Version ${d.ed} • ${g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'}\n\n${featureDetailText(feature, d.ed, d.sec, g)}`, [
+          [btn('📂 Open Category', `catg:${d.ed}:${d.sec}:${g}`), btn('📥 Import More', `imp:${d.ed}:${d.sec}:${g}`)],
+          [btn(`◀ Version ${d.ed}`, `v:${d.ed}`), btn('🏠 Versions', 'menu:main')]
         ]);
         return;
       }
-      if (parts[0] === 'ct' && parts[1] === 'del') {
-        const ed = ctx.getDb().editions[parts[2]];
-        const list = ed.games[parts[3]].sections[parts[4]] || [];
-        const idx = list.findIndex((x) => x.id === parts[5]);
-        if (idx >= 0) {
-          const removed = list.splice(idx, 1)[0];
-          ed.updatedAt = ctx.nowIso();
-          ctx.logActivity(parts[2], 'admin:telegram', 'feature_delete', removed.name, parts[3] + '/' + parts[4]);
-          ctx.saveDb();
-        }
-        await showFeatures(chatId, messageId, parts[2], parts[3], parts[4]);
+      if (parts[0] === 'catf') { clearSession(userId); await showFeatureDetail(chatId, messageId, parts[1], parts[2], parts[3], parts[4]); return; }
+      if (parts[0] === 'ef') {
+        const [_, ed, sec, g, fid, field] = parts;
+        const f = findFeatureById(ed, sec, g, fid);
+        if (!f) return;
+        clearSession(userId);
+        setSession(userId, 'feat_edit', field, { ed, sec, g, fid });
+        const prompts = { name: 'Enter the new <b>Feature Name</b>:', desc: 'Enter the new <b>Description</b> (or <code>-</code> to clear):', file: 'Send the new <b>file</b> as a Telegram document (max 20 MB):' };
+        const label = field === 'desc' ? 'Description' : field === 'file' ? 'File' : 'Name';
+        await edit(chatId, messageId, `✏️ <b>Edit ${label}</b> — <b>${esc(f.name)}</b>\n\n${prompts[field] || 'Send value:'}`, [CANCEL_ROW]);
         return;
       }
-      if (parts[0] === 'ct' && parts[1] === 'add') {
-        setSession(userId, 'feature_add', 'name', { ed: parts[2], g: parts[3], s: parts[4] });
-        await edit(chatId, messageId, `➕ <b>Add Feature — ${parts[2]} / ${parts[3]} / ${parts[4]}</b>\nSend feature name:`, [CANCEL_ROW]);
+      if (parts[0] === 'ftog') {
+        const [_, ed, sec, g, fid] = parts;
+        const f = findFeatureById(ed, sec, g, fid);
+        if (f) {
+          f.enabled = f.enabled === false;
+          f.updatedAt = ctx.nowIso();
+          ctx.getDb().editions[ed].updatedAt = ctx.nowIso();
+          ctx.logActivity(ed, 'admin:telegram', 'feature_update', f.name, g + '/' + sec + ' • ' + (f.enabled ? 'VISIBLE' : 'HIDDEN'));
+          ctx.saveDb();
+          await showFeatureDetail(chatId, messageId, ed, sec, g, fid);
+        }
+        return;
+      }
+      if (parts[0] === 'fg') {
+        const [_, ed, sec, g, fid] = parts;
+        const e = ctx.getDb().editions[ed];
+        const from = e.games[g].sections[sec] || [];
+        const idx = from.findIndex((x) => x.id === fid);
+        if (idx >= 0) {
+          const f = from.splice(idx, 1)[0];
+          f.updatedAt = ctx.nowIso();
+          const other = g === 'normal' ? 'max' : 'normal';
+          const target = e.games[other].sections[sec] || (e.games[other].sections[sec] = []);
+          target.push(f);
+          e.updatedAt = ctx.nowIso();
+          ctx.logActivity(ed, 'admin:telegram', 'feature_update', f.name, `moved to ${other}/${sec}`);
+          ctx.saveDb();
+          await showFeatureDetail(chatId, messageId, ed, sec, other, fid);
+        }
+        return;
+      }
+      if (parts[0] === 'fdelc') {
+        const [_, ed, sec, g, fid] = parts;
+        const f = findFeatureById(ed, sec, g, fid);
+        if (!f) return;
+        await edit(chatId, messageId, `🗑 Delete <b>${esc(f.name)}</b> from Version ${ed} • ${catMeta(sec).title} • ${g === 'max' ? 'Free Fire MAX' : 'Free Fire Normal'}?`, [
+          [btn('✅ Yes, delete', `fdel:${ed}:${sec}:${g}:${fid}`), btn('✖ Cancel', `catf:${ed}:${sec}:${g}:${fid}`)]
+        ]);
+        return;
+      }
+      if (parts[0] === 'fdel') {
+        const [_, ed, sec, g, fid] = parts;
+        const e = ctx.getDb().editions[ed];
+        const list = e.games[g].sections[sec] || [];
+        const idx = list.findIndex((x) => x.id === fid);
+        if (idx >= 0) {
+          const removed = list.splice(idx, 1)[0];
+          e.updatedAt = ctx.nowIso();
+          ctx.logActivity(ed, 'admin:telegram', 'feature_delete', removed.name, `${g}/${sec}`);
+          ctx.saveDb();
+        }
+        await showCategory(chatId, messageId, ed, sec, g);
         return;
       }
 
