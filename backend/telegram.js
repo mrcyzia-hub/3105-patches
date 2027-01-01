@@ -70,11 +70,51 @@ function start(ctx) {
     return api('sendMessage', params).catch(() => null);
   }
   async function edit(chatId, messageId, text, keyboard) {
-    return api('editMessageText', {
+    const res = await api('editMessageText', {
       chat_id: chatId, message_id: messageId, text: String(text).slice(0, 4096),
       parse_mode: 'HTML', disable_web_page_preview: true,
       reply_markup: keyboard ? { inline_keyboard: keyboard } : undefined
     }).catch(() => null);
+    if (res && res.ok) return res;
+    // Photo/VIP card message: edit its caption instead of text.
+    return api('editMessageCaption', {
+      chat_id: chatId, message_id: messageId, caption: String(text).slice(0, 1024),
+      parse_mode: 'HTML',
+      reply_markup: keyboard ? { inline_keyboard: keyboard } : undefined
+    }).catch(() => null);
+  }
+  const BANNER_PATH = path.join(__dirname, 'public', 'mrcy-bot-banner.png');
+  async function sendPhoto(chatId, caption, keyboard) {
+    try {
+      if (!fs.existsSync(BANNER_PATH)) return send(chatId, caption, keyboard);
+      const file = fs.readFileSync(BANNER_PATH);
+      const boundary = '----mrcyBot' + Date.now().toString(16) + Math.random().toString(16).slice(2);
+      const chunks = [];
+      const field = (name, value) => chunks.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n'));
+      field('chat_id', String(chatId));
+      field('caption', String(caption).slice(0, 1024));
+      field('parse_mode', 'HTML');
+      if (keyboard) field('reply_markup', JSON.stringify({ inline_keyboard: keyboard }));
+      chunks.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="photo"; filename="mrcy-banner.png"\r\nContent-Type: image/png\r\n\r\n'));
+      chunks.push(file);
+      chunks.push(Buffer.from('\r\n--' + boundary + '--\r\n'));
+      const body = Buffer.concat(chunks);
+      const url = new URL(API_BASE + '/bot' + TOKEN + '/sendPhoto');
+      const lib = url.protocol === 'http:' ? http : https;
+      const res = await new Promise((resolve, reject) => {
+        const req = lib.request({
+          hostname: url.hostname, port: url.port || (url.protocol === 'http:' ? 80 : 443), path: url.pathname + url.search, method: 'POST',
+          headers: { 'Content-Type': 'multipart/form-data; boundary=' + boundary, 'Content-Length': body.length }
+        }, (r) => {
+          let data = ''; r.on('data', (c) => data += c); r.on('end', () => { try { resolve(JSON.parse(data)); } catch (e) { resolve({ ok: false }); } });
+        });
+        req.setTimeout(45000, () => req.destroy(new Error('telegram timeout')));
+        req.on('error', reject);
+        req.end(body);
+      });
+      if (res && res.ok) return res;
+    } catch (e) {}
+    return send(chatId, caption, keyboard);
   }
   async function answer(id, text) { return api('answerCallbackQuery', { callback_query_id: id, text: text || '' }).catch(() => null); }
   function downloadToFile(filePath, dest) {
@@ -428,26 +468,21 @@ function start(ctx) {
   function versionHomeText(ed) {
     const e = ctx.getDb().editions[ed];
     const lines = [];
-    lines.push(`🛡 <b>VERSION ${ed} — CONTROL PANEL</b>`);
+    lines.push('⚙️ <b>Edit Options — Version ' + ed + '</b>');
     lines.push('');
-    lines.push(`🔥 Free Fire Normal IPA: ${e.ipas.normal ? 'v' + esc(e.ipas.normal.version || '-') : '<i>not uploaded</i>'}  •  👑 Free Fire MAX IPA: ${e.ipas.max ? 'v' + esc(e.ipas.max.version || '-') : '<i>not uploaded</i>'}`);
+    lines.push('Choose a category to add new options, edit names &amp; descriptions, or delete unwanted options. Changes go live in the External app instantly.');
     lines.push('');
-    lines.push('📂 <b>Categories</b>');
     for (const c of CATEGORIES) {
-      lines.push(`${c.icon} <b>${c.title}</b> — 🔥 Normal: ${featureCount(e, c.id, 'normal')} • 👑 MAX: ${featureCount(e, c.id, 'max')}`);
+      lines.push(c.icon + ' <b>' + c.title + '</b> — 🔥 Normal: ' + featureCount(e, c.id, 'normal') + ' • 👑 MAX: ' + featureCount(e, c.id, 'max'));
     }
-    lines.push('');
-    lines.push('⚙️ <b>System</b>: universal keys, users &amp; devices, resellers, IPAs &amp; updates, pricing, activity, admins');
     return lines.join('\n');
   }
   function versionHomeKeyboard(ed) {
     return [
-      [btn('📱 App', `cat:${ed}:app`), btn('💠 Hologram', `cat:${ed}:hologram`)],
-      [btn('👕 Mod Skin', `cat:${ed}:skin`), btn('🧩 Extras', `cat:${ed}:extras`)],
-      [btn('🔑 Keys', 'keys:all:0'), btn('👥 Users & Devices', 'menu:users')],
-      [btn('🏪 Resellers', `rsl:${ed}:0`), btn('📱 IPAs & Updates', `ipa:panel:${ed}`)],
-      [btn('💰 Pricing', `pr:panel:${ed}`), btn('📜 Activity', 'activity:0')],
-      [btn('🛡 Admins', 'menu:admins'), btn('🏠 Versions', 'menu:main')]
+      [btn('📱 App', 'cat:' + ed + ':app'), btn('💠 Hologram', 'cat:' + ed + ':hologram')],
+      [btn('👕 Mod Skin', 'cat:' + ed + ':skin'), btn('🧩 Extras', 'cat:' + ed + ':extras')],
+      [btn('📂 Manage Slots', 'main:slots'), btn('🔑 Generate Keys', 'main:gen')],
+      [btn('◀ Edit Options', 'main:opts'), btn('🏠 Main Menu', 'menu:main')]
     ];
   }
   async function showVersionHome(chatId, messageId, ed) {
@@ -455,11 +490,106 @@ function start(ctx) {
     const kb = versionHomeKeyboard(ed);
     if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
   }
+  async function showOptionsVersions(chatId, messageId) {
+    const text = '⚙️ <b>Edit Options</b>\n\nChoose a version panel:\n\n📱 <b>3105</b> — App / Hologram / Mod Skin / Extras\n📱 <b>3106</b> — App / Hologram / Mod Skin / Extras\n\n➕ Add new options • ✏️ Update feature names &amp; descriptions • 🗑 Delete unwanted options.\nEverything stays synchronized with the External app.';
+    const kb = [
+      [btn('📱 3105 Options', 'v:3105'), btn('📱 3106 Options', 'v:3106')],
+      [btn('🏠 Main Menu', 'menu:main')]
+    ];
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  // ---------- Manage Slots (category → slot panel → add / edit / lock / preview) ----------
+  const SLOT_CATS = [
+    { id: 'app', label: '🎯 1. Aimbot', short: 'Aimbot' },
+    { id: 'hologram', label: '🔮 2. Hologram', short: 'Hologram' },
+    { id: 'skin', label: '👕 3. Mode Skin', short: 'Mode Skin' },
+    { id: 'extras', label: '⚡ 4. Extras', short: 'Extras' }
+  ];
+  function slotCatTitle(sec) {
+    const c = SLOT_CATS.find((x) => x.id === sec);
+    return c ? c.short : (catMeta(sec).title || sec);
+  }
+  async function showSlotCategories(chatId, messageId) {
+    const text = '⚙️ <b>MRCY Module Slots</b>\n\nSelect a module category to view and edit its slots:';
+    const kb = [
+      [btn('🎯 1. Aimbot', 'sc:app'), btn('🔮 2. Holograms', 'sc:hologram')],
+      [btn('👕 3. Mode Skin', 'sc:skin'), btn('⚡ 4. Extras', 'sc:extras')],
+      [btn('🏠 Main Menu', 'menu:main')]
+    ];
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  function slotPanelText(ed, sec, g) {
+    const e = ctx.getDb().editions[ed];
+    const list = (e.games[g] && e.games[g].sections[sec]) || [];
+    const locked = list.filter((x) => x.enabled === false).length;
+    const total = list.reduce((a, x) => a + (Number(x.size) || 0), 0);
+    const lines = [];
+    lines.push('📂 <b>Module Slot — ' + slotCatTitle(sec) + '</b>');
+    lines.push('');
+    lines.push('📦 <b>Slot:</b> Version <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'));
+    lines.push('🗂 <b>Features:</b> ' + list.length + ' • 🔒 Locked: ' + locked + ' • 💾 Size: ' + (total / 1024).toFixed(1) + ' KB');
+    lines.push('');
+    lines.push('Choose an action below. Changes are saved directly to the backend and synced with the External app.');
+    return lines.join('\n');
+  }
+  function slotPanelKeyboard(ed, sec, g) {
+    const mark = (e, gg) => (e === ed && gg === g ? '• ' : '');
+    return [
+      [btn(mark('3105', 'normal') + '3105 🔥 Normal', 'sc:' + sec + ':3105:normal'), btn(mark('3105', 'max') + '3105 👑 MAX', 'sc:' + sec + ':3105:max')],
+      [btn(mark('3106', 'normal') + '3106 🔥 Normal', 'sc:' + sec + ':3106:normal'), btn(mark('3106', 'max') + '3106 👑 MAX', 'sc:' + sec + ':3106:max')],
+      [btn('➕ Add New Feature', 'addf:' + ed + ':' + sec + ':' + g)],
+      [btn('✏️ Edit Old Feature', 'flist:' + ed + ':' + sec + ':' + g), btn('📋 Manage Existing Features', 'flist:' + ed + ':' + sec + ':' + g)],
+      [btn('🖼 Preview Slot', 'sl:' + ed + ':' + sec + ':' + g), btn('◀ Categories', 'main:slots')],
+      [btn('🏠 Main Menu', 'menu:main')]
+    ];
+  }
+  async function showSlotPanel(chatId, messageId, sec, ed, g) {
+    if (!SLOT_CATS.some((x) => x.id === sec)) sec = 'app';
+    if (!ctx.getDb().editions[ed]) ed = '3106';
+    if (g !== 'max') g = 'normal';
+    const text = slotPanelText(ed, sec, g);
+    const kb = slotPanelKeyboard(ed, sec, g);
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  async function showFeatureList(chatId, messageId, ed, sec, g) {
+    const e = ctx.getDb().editions[ed];
+    const list = (e.games[g] && e.games[g].sections[sec]) || [];
+    const lines = [];
+    lines.push('✏️ <b>Edit Old Feature — ' + slotCatTitle(sec) + '</b>');
+    lines.push('');
+    lines.push('📦 Version <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + ' • Features: <b>' + list.length + '</b>');
+    lines.push('');
+    if (list.length) {
+      list.slice(0, 10).forEach((x) => lines.push((x.enabled === false ? '🔒' : '🔓') + ' <b>' + esc(x.name) + '</b> — ' + (Number(x.size) / 1024).toFixed(1) + ' KB • ' + (x.enabled === false ? 'Locked' : 'Unlocked')));
+      if (list.length > 10) lines.push('…and ' + (list.length - 10) + ' more');
+      lines.push('');
+      lines.push('Tap a feature to open its preview and management options.');
+    } else {
+      lines.push('No features in this slot yet. Tap ➕ Add New Feature to create the first one.');
+    }
+    const rows = [];
+    list.slice(0, 12).forEach((x) => {
+      rows.push([btn((x.enabled === false ? '🔒' : '🔓') + ' ' + String(x.name).slice(0, 34) + ' • ' + (Number(x.size) / 1024).toFixed(0) + 'KB', 'catf:' + ed + ':' + sec + ':' + g + ':' + x.id)]);
+    });
+    rows.push([btn('➕ Add New Feature', 'addf:' + ed + ':' + sec + ':' + g)]);
+    rows.push([btn('◀ Slot Panel', 'sc:' + sec + ':' + ed + ':' + g), btn('🏠 Main Menu', 'menu:main')]);
+    const text = lines.join('\n');
+    if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
+  }
+  async function sendSlotPreview(chatId, ed, sec, g) {
+    const e = ctx.getDb().editions[ed];
+    const list = (e.games[g] && e.games[g].sections[sec]) || [];
+    const total = list.reduce((a, x) => a + (Number(x.size) || 0), 0);
+    await sendPhoto(chatId, '🖼 <b>SLOT PREVIEW</b>\n📂 <b>' + slotCatTitle(sec) + '</b> • Version <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + '\n📦 Files: <b>' + list.length + '</b> • ' + (total / 1024).toFixed(1) + ' KB\n\n⚡ MRCY External • Premium VIP Slot', null);
+  }
+  async function sendFeaturePreview(chatId, fx, ed, sec, g) {
+    const meta = catMeta(sec);
+    await sendPhoto(chatId, '🖼 <b>FEATURE PREVIEW</b>\n' + meta.icon + ' <b>' + esc(fx.name) + '</b>\nVersion <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + ' • ' + meta.title + '\n📎 ' + esc(fx.fileName) + ' • ' + (Number(fx.size) / 1024).toFixed(1) + ' KB\n' + (fx.enabled !== false ? '🔓 Unlocked — visible in app' : '🔒 Locked — hidden from app') + ' • ⚡ MRCY External', null);
+  }
   function categoryText(ed, sec, g) {
     const e = ctx.getDb().editions[ed];
-    const meta = catMeta(sec);
     const list = (e.games[g].sections[sec]) || [];
-    return `${meta.icon} <b>${meta.title} — Version ${ed}</b>\nGame: ${g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'}\nFeatures: <b>${list.length}</b>\n\nTap a feature to open it (edit / hide / delete), or tap 📥 Import to add a new feature.`;
+    return '📂 <b>' + slotCatTitle(sec) + ' — Version ' + ed + '</b>\nGame: ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + '\nFeatures: <b>' + list.length + '</b>\n\nTap a feature to open its preview and management options, or tap ➕ Add New Feature to upload a new file into this slot.';
   }
   function categoryKeyboard(ed, sec, g) {
     const e = ctx.getDb().editions[ed];
@@ -467,14 +597,14 @@ function start(ctx) {
     const list = (e.games[g].sections[sec]) || [];
     const rows = [];
     rows.push([
-      btn(`${g === 'normal' ? '• ' : ''}🔥 Free Fire Normal (${na})`, `catg:${ed}:${sec}:normal`),
-      btn(`${g === 'max' ? '• ' : ''}👑 Free Fire MAX (${ma})`, `catg:${ed}:${sec}:max`)
+      btn((g === 'normal' ? '• ' : '') + '🔥 Normal (' + na + ')', 'catg:' + ed + ':' + sec + ':normal'),
+      btn((g === 'max' ? '• ' : '') + '👑 MAX (' + ma + ')', 'catg:' + ed + ':' + sec + ':max')
     ]);
-    list.slice(0, 12).forEach((f) => {
-      rows.push([btn(`${f.enabled !== false ? '✅' : '⬜️'} ${String(f.name).slice(0, 32)} • ${(Number(f.size) / 1024).toFixed(0)}KB`, `catf:${ed}:${sec}:${g}:${f.id}`)]);
+    list.slice(0, 12).forEach((fx) => {
+      rows.push([btn((fx.enabled === false ? '🔒' : '🔓') + ' ' + String(fx.name).slice(0, 32) + ' • ' + (Number(fx.size) / 1024).toFixed(0) + 'KB', 'catf:' + ed + ':' + sec + ':' + g + ':' + fx.id)]);
     });
-    rows.push([btn('📥 Import', `imp:${ed}:${sec}:${g}`), btn('🔄 Refresh', `catg:${ed}:${sec}:${g}`)]);
-    rows.push([btn(`◀ Version ${ed}`, `v:${ed}`), btn('🏠 Versions', 'menu:main')]);
+    rows.push([btn('➕ Add New Feature', 'addf:' + ed + ':' + sec + ':' + g), btn('🖼 Preview Slot', 'sl:' + ed + ':' + sec + ':' + g)]);
+    rows.push([btn('◀ Slot Panel', 'sc:' + sec + ':' + ed + ':' + g), btn('🏠 Main Menu', 'menu:main')]);
     return { text: categoryText(ed, sec, g), kb: rows };
   }
   async function showCategory(chatId, messageId, ed, sec, g) {
@@ -483,11 +613,11 @@ function start(ctx) {
   }
   async function showImport(chatId, messageId, ed, sec, g) {
     const meta = catMeta(sec);
-    const text = `📥 <b>Import — ${meta.icon} ${meta.title}</b>\nVersion <b>${ed}</b> • ${g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'}\n\nChoose an action:`;
+    const text = '📥 <b>Import — ' + meta.icon + ' ' + meta.title + '</b>\nVersion <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + '\n\nUpload a new file into this slot. It will appear automatically in the External app.';
     const kb = [
-      [btn('➕ Add New Feature', `addf:${ed}:${sec}:${g}`)],
-      [btn('✏️ Manage Existing', `catg:${ed}:${sec}:${g}`), btn('◀ Back', `catg:${ed}:${sec}:${g}`)],
-      [btn('🏠 Versions', 'menu:main')]
+      [btn('➕ Add New Option', 'addf:' + ed + ':' + sec + ':' + g)],
+      [btn('◀ Back to Slot', 'catg:' + ed + ':' + sec + ':' + g), btn('📂 Manage Slots', 'main:slots')],
+      [btn('🏠 Main Menu', 'menu:main')]
     ];
     if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
   }
@@ -495,28 +625,60 @@ function start(ctx) {
     const e = ctx.getDb().editions[ed];
     return ((e.games[g].sections[sec]) || []).find((x) => x.id === fid) || null;
   }
+  function applyFeatureLock(f, sec) {
+    const db = ctx.getDb();
+    const now = ctx.nowIso();
+    const cname = String(f.name || '').trim().toLowerCase();
+    const touched = new Set();
+    for (const edKey of Object.keys(db.editions)) {
+      const e = db.editions[edKey];
+      for (const gk of ['normal', 'max']) {
+        const secs = (e.games[gk] && e.games[gk].sections) || {};
+        for (const secKey of Object.keys(secs)) {
+          for (const x of (secs[secKey] || [])) {
+            if (x === f) continue;
+            if (x.id === f.id || (secKey === sec && String(x.name || '').trim().toLowerCase() === cname)) {
+              x.enabled = f.enabled;
+              x.updatedAt = now;
+              touched.add(edKey);
+            }
+          }
+        }
+      }
+    }
+    return Array.from(touched);
+  }
   function featureDetailText(f, ed, sec, g) {
     const meta = catMeta(sec);
-    return `${meta.icon} <b>${esc(f.name)}</b>\n` +
-      `Version: <b>${ed}</b> • ${g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'} • ${meta.title}\n\n` +
-      `📝 <b>Description</b>\n${esc(f.subtitle || '(no description)')}\n\n` +
-      `📎 <b>File</b>: <code>${esc(f.fileName)}</code> • ${(Number(f.size) / 1024).toFixed(1)} KB\n` +
-      `${f.enabled !== false ? '🟢 Visible in app' : '🔴 Hidden from app'} • updated ${esc(fmtDate(f.updatedAt))}`;
+    const locked = f.enabled === false;
+    const lines = [];
+    lines.push('🖼 <b>FEATURE PREVIEW</b>');
+    lines.push('');
+    lines.push('📌 <b>Name:</b> ' + esc(f.name));
+    lines.push('📝 <b>Description:</b> ' + esc(f.subtitle || '(no description)'));
+    lines.push('📂 <b>Slot:</b> ' + meta.icon + ' ' + meta.title + ' • Version ' + ed + ' • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'));
+    lines.push('📎 <b>Uploaded File:</b> ' + (f.fileName ? '✅ Uploaded • <code>' + esc(f.fileName) + '</code> • ' + (Number(f.size) / 1024).toFixed(1) + ' KB' : '❌ No file'));
+    lines.push(locked ? '🔒 <b>Status:</b> Locked — hidden from External app' : '🔓 <b>Status:</b> Unlocked — visible in External app');
+    lines.push('🕒 Updated: ' + esc(fmtDate(f.updatedAt)));
+    return lines.join('\n');
   }
   function featureDetailKeyboard(ed, sec, g, fid) {
     const f = findFeatureById(ed, sec, g, fid);
-    const visible = f ? f.enabled !== false : true;
+    const locked = f ? f.enabled === false : false;
+    const base = ':' + ed + ':' + sec + ':' + g + ':' + fid;
     return [
-      [btn('✏️ Edit Name', `ef:${ed}:${sec}:${g}:${fid}:name`), btn('✏️ Edit Description', `ef:${ed}:${sec}:${g}:${fid}:desc`)],
-      [btn('📎 Replace File', `ef:${ed}:${sec}:${g}:${fid}:file`), btn(g === 'normal' ? '🔁 Move to Free Fire MAX' : '🔁 Move to Free Fire Normal', `fg:${ed}:${sec}:${g}:${fid}`)],
-      [btn(visible ? '🙈 Hide from app' : '👁 Show in app', `ftog:${ed}:${sec}:${g}:${fid}`)],
-      [btn('🗑 Delete Feature', `fdelc:${ed}:${sec}:${g}:${fid}`)],
-      [btn('◀ Back', `catg:${ed}:${sec}:${g}`), btn('🏠 Versions', 'menu:main')]
+      [btn('✏️ Change Feature Name', 'ef' + base + ':name'), btn('✏️ Edit Description', 'ef' + base + ':desc')],
+      [btn('📎 Replace Uploaded File', 'ef' + base + ':file'), btn('💾 Save Changes', 'fsave' + base)],
+      [btn(locked ? '🔓 Unlock Feature' : '🔒 Lock Feature', 'ftog' + base)],
+      [btn(g === 'normal' ? '🔁 Move to Free Fire MAX' : '🔁 Move to Free Fire Normal', 'fg' + base)],
+      [btn('🗑 Delete Feature', 'fdelc' + base)],
+      [btn('◀ Feature List', 'flist:' + ed + ':' + sec + ':' + g), btn('🏠 Main Menu', 'menu:main')]
     ];
   }
-  async function showFeatureDetail(chatId, messageId, ed, sec, g, fid) {
+  async function showFeatureDetail(chatId, messageId, ed, sec, g, fid, preview) {
     const f = findFeatureById(ed, sec, g, fid);
     if (!f) { await send(chatId, 'Feature not found.', [[btn('◀ Back', `catg:${ed}:${sec}:${g}`)]]); return; }
+    if (preview) await sendFeaturePreview(chatId, f, ed, sec, g);
     const text = featureDetailText(f, ed, sec, g);
     const kb = featureDetailKeyboard(ed, sec, g, fid);
     if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
@@ -655,23 +817,190 @@ function start(ctx) {
     return null;
   }
 
-  // ---------- Main menu ----------
-  async function showMain(chatId, messageId) {
-    const db = ctx.getDb();
+  // ---------- Main menu (VIP control panel: Generate Keys / Edit Options / Manage Slots) ----------
+  function keyCounts() {
+    const keys = ctx.getDb().keys;
+    const c = { total: keys.length, active: 0, unused: 0, expired: 0, disabled: 0 };
+    for (const k of keys) { const st = ctx.computeKeyStatus(k); c[st] = (c[st] || 0) + 1; }
+    return c;
+  }
+  function mainMenuText() {
+    const c = keyCounts();
     const lines = [];
-    lines.push('👋 <b>DEMON EXTERNAL — UNIVERSAL CONTROL BOT</b>');
+    lines.push('⚡ <b>MRCY EXTERNAL — CONTROL PANEL</b> ⚡');
     lines.push('');
-    lines.push('Select the version you want to manage:');
+    lines.push('👑 Role: <b>Admin</b>');
+    lines.push('🖥 System: <b>MRCY EXTERNAL (Dedicated)</b>');
+    lines.push('📦 Panels: <b>3105 &amp; 3106</b> • 🔑 Universal Keys');
+    lines.push('🔑 Keys: <b>' + c.total + '</b> total • 🟢 <b>' + c.active + '</b> active • 🟣 <b>' + c.unused + '</b> unused');
     lines.push('');
-    lines.push('📱 <b>3105</b> — App / Hologram / Mod Skin / Extras');
-    lines.push('📱 <b>3106</b> — App / Hologram / Mod Skin / Extras');
-    lines.push('');
-    lines.push(`📊 Universal keys: <b>${db.keys.length}</b> total — one key works on both 3105 and 3106 apps.`);
-    lines.push('🔐 All management is done with the buttons below.');
-    const text = lines.join('\n');
-    if (messageId) await edit(chatId, messageId, text, versionsKeyboard()); else await send(chatId, text, versionsKeyboard());
+    lines.push('Please choose an action below:');
+    return lines.join('\n');
+  }
+  function mainMenuKeyboard() {
+    return [
+      [btn('🔑 Generate Keys', 'main:gen')],
+      [btn('⚙️ Edit Options', 'main:opts')],
+      [btn('📂 Manage Slots', 'main:slots')]
+    ];
+  }
+  async function showMain(chatId, messageId, withPhoto) {
+    const text = mainMenuText();
+    const kb = mainMenuKeyboard();
+    if (messageId) { await edit(chatId, messageId, text, kb); return; }
+    if (withPhoto) { await sendPhoto(chatId, text, kb); return; }
+    await send(chatId, text, kb);
   }
 
+  // ---------- Generate Keys hub / duration picker ----------
+  function genHubText() {
+    const c = keyCounts();
+    return '🔑 <b>Generate Keys</b>\n\n' +
+      'Total: <b>' + c.total + '</b> • 🟢 Active: <b>' + c.active + '</b> • 🟣 Unused: <b>' + c.unused + '</b>\n' +
+      '🟠 Expired: <b>' + c.expired + '</b> • 🔴 Disabled: <b>' + c.disabled + '</b>\n\n' +
+      'Generate new universal access keys (work on both 3105 &amp; 3106 apps), choose their duration, or manage the keys you already generated.';
+  }
+  function genHubKeyboard() {
+    return [
+      [btn('➕ Generate New Key', 'gen:start'), btn('🗂 Manage Keys', 'mkeys')],
+      [btn('🏠 Main Menu', 'menu:main')]
+    ];
+  }
+  async function showGenHub(chatId, messageId) {
+    const text = genHubText();
+    const kb = genHubKeyboard();
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  const GEN_DURATIONS = [
+    ['🕐 1 Hour', '1h'], ['📅 1 Day', '1d'],
+    ['📅 7 Days', '7d'], ['📅 15 Days', '15d'],
+    ['📅 3 Days', '3d'], ['📅 30 Days', '30d'],
+    ['⏱ Custom Hours', 'ch'], ['📅 Custom Days', 'cd']
+  ];
+  function genDurationSeconds(code) {
+    const fixed = { '1h': 3600, '1d': 86400, '3d': 3 * 86400, '7d': 7 * 86400, '15d': 15 * 86400, '30d': 30 * 86400 };
+    return fixed[code] || 0;
+  }
+  function genDurationKeyboard(custom) {
+    const p = custom ? 'gen:cndur' : 'gen:dur';
+    const rows = [];
+    for (let i = 0; i < GEN_DURATIONS.length; i += 2) {
+      rows.push(GEN_DURATIONS.slice(i, i + 2).map((d) => btn(d[0], p + ':' + d[1])));
+    }
+    if (!custom) rows.push([btn('✏️ Custom Name Key', 'gen:name')]);
+    rows.push([btn('🏠 Main Menu', 'menu:main')]);
+    return rows;
+  }
+  function genAskDurationText(customName) {
+    return '🔑 <b>Generate MRCY Key</b>\n\n' + (customName ? 'Custom key name: <code>' + esc(customName) + '</code>\n\n' : '') + 'Select duration for the new key:';
+  }
+  async function finishGenKeys(chatId, userId, d, count) {
+    const db = ctx.getDb();
+    const panel = d.panel || '3106';
+    const totalSec = d.durationSeconds;
+    const label = fmtDuration(totalSec);
+    const created = [];
+    for (let i = 0; i < Math.max(1, count); i++) {
+      let key;
+      if (d.customName) {
+        key = ctx.normalizeKey(count === 1 ? d.customName : d.customName + '-' + (i + 1));
+        if (db.keys.some((k) => k.key === key)) continue;
+      } else {
+        key = ctx.generateKey();
+        while (db.keys.some((k) => k.key === key)) key = ctx.generateKey();
+      }
+      const std = Object.keys(ctx.DURATION_MS).find((tp) => ctx.DURATION_MS[tp] / 1000 === totalSec);
+      const rec = {
+        key, status: 'active',
+        durationDays: Math.round((totalSec / 86400) * 100) / 100,
+        durationType: std || null,
+        durationSeconds: totalSec,
+        edition: panel, origin: panel, note: d.note || '', createdAt: ctx.nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
+        createdBy: { type: 'admin', id: 'admin', name: 'Admin (Telegram)' }, usage: []
+      };
+      ctx.logKeyUsage(rec, 'created', 'Generated via Telegram bot (' + panel + ' panel, universal key)', 'admin:telegram');
+      db.keys.push(rec); created.push(rec);
+    }
+    ctx.logActivity(panel, 'admin:telegram', 'key_generate', created.length + ' key(s)', label + ' • universal • ' + (d.note || 'no note'));
+    ctx.saveDb(); clearSession(userId);
+    const lines = ['✅ <b>Generated ' + created.length + ' universal key(s)</b>', 'Works on both 3105 and 3106 apps.', ''];
+    created.forEach((k) => lines.push('🔑 <code>' + esc(k.key) + '</code> — ' + label));
+    lines.push('', 'Tap a key below to manage it:');
+    const kb = created.slice(0, 10).map((k) => ([btn(k.key, 'key:' + k.key)]));
+    kb.push([btn('🗂 Manage Keys', 'mkeys'), btn('🏠 Main Menu', 'menu:main')]);
+    await send(chatId, lines.join('\n').slice(0, 4096), kb);
+  }
+  // ---------- Manage Keys (search → key management: Reset / Delete / Pause / Resume) ----------
+  function keyDisplayStatus(k) {
+    if (k.status === 'disabled') return { key: 'paused', icon: '⏸', label: 'PAUSED' };
+    const st = ctx.computeKeyStatus(k);
+    if (st === 'active') return { key: st, icon: '🟢', label: 'ACTIVE' };
+    if (st === 'unused') return { key: st, icon: '🟣', label: 'UNUSED' };
+    if (st === 'expired') return { key: st, icon: '🟠', label: 'EXPIRED' };
+    return { key: st, icon: '🔴', label: String(st || 'unknown').toUpperCase() };
+  }
+  function keyMgmtText(k) {
+    const st = keyDisplayStatus(k);
+    const verRaw = String(k.edition || k.origin || '3106');
+    const verLabel = (verRaw === '3105' || verRaw === '3106') ? verRaw + ' panel (universal — works on 3105 &amp; 3106)' : 'Universal (3105 &amp; 3106)';
+    const lines = [];
+    lines.push('🔑 <b>KEY MANAGEMENT</b>');
+    lines.push('');
+    lines.push('🔐 <b>Key:</b> <code>' + esc(k.key) + '</code>');
+    lines.push('📌 <b>Key Status:</b> ' + st.icon + ' <b>' + st.label + '</b>');
+    lines.push('⏳ <b>Key Duration:</b> ' + esc(fmtDuration(ctx.durationSecondsFor(k))) + (k.durationType ? ' (' + esc(k.durationType) + ')' : ''));
+    lines.push('📅 <b>Activation Date:</b> ' + (k.activatedAt ? esc(fmtDate(k.activatedAt)) : '<i>not activated yet</i>'));
+    lines.push('🗓 <b>Expiry Date:</b> ' + (k.expiresAt ? esc(fmtDate(k.expiresAt)) + (new Date(k.expiresAt).getTime() <= Date.now() ? ' <i>(expired)</i>' : '') : '<i>activates on first use</i>'));
+    lines.push('📱 <b>Connected Device:</b> ' + (k.deviceId ? '<code>' + esc(k.deviceId) + '</code>' : '<i>not connected</i>'));
+    lines.push('📦 <b>Selected Version:</b> ' + verLabel);
+    if (k.note) lines.push('📝 <b>Note:</b> ' + esc(k.note));
+    return lines.join('\n');
+  }
+  function keyMgmtKeyboard(k) {
+    const paused = k.status === 'disabled';
+    const key = k.key;
+    return [
+      [btn('🔄 Reset Key', 'km:reset:' + key), btn('🗑 Delete Key', 'km:delete:' + key)],
+      [btn(paused ? '▶️ Resume Key' : '⏸ Pause Key', 'km:' + (paused ? 'resume' : 'pause') + ':' + key)],
+      [btn('➕ Extend', 'kx:' + key + ':ext'), btn('➖ Reduce', 'kx:' + key + ':red'), btn('🗓 Expiry', 'kx:' + key + ':exp')],
+      [btn('🔍 Search Another Key', 'mkeys:search')],
+      [btn('🏠 Main Menu', 'menu:main')]
+    ];
+  }
+  function manageKeysText() {
+    const db = ctx.getDb();
+    const c = keyCounts();
+    const bound = db.keys.filter((k) => k.deviceId).length;
+    const recent = db.keys.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 6);
+    const lines = [];
+    lines.push('🗝 <b>Manage Keys</b>');
+    lines.push('');
+    lines.push('🟢 Active Keys: <b>' + c.active + '</b>');
+    lines.push('📱 Bound Devices (HWID): <b>' + bound + '</b>');
+    lines.push('🟣 Unused: <b>' + c.unused + '</b> • 🟠 Expired: <b>' + c.expired + '</b> • ⏸ Paused: <b>' + c.disabled + '</b>');
+    lines.push('');
+    if (recent.length) {
+      lines.push('🕒 <b>Recent Keys:</b>');
+      recent.forEach((k) => {
+        const st = keyDisplayStatus(k);
+        lines.push('• <code>' + esc(k.key) + '</code> (' + fmtDuration(ctx.durationSecondsFor(k)) + ') — ' + st.icon + ' ' + st.label + (k.deviceId ? ' • 🔗 Bound' : ' • ⚪ Unbound'));
+      });
+    } else {
+      lines.push('No keys yet. Generate your first key.');
+    }
+    return lines.join('\n');
+  }
+  function manageKeysKeyboard() {
+    return [
+      [btn('🔍 Search / Manage Key', 'mkeys:search')],
+      [btn('➕ Generate New Key', 'gen:start'), btn('🏠 Main Menu', 'menu:main')]
+    ];
+  }
+  async function showManageKeys(chatId, messageId) {
+    const text = manageKeysText();
+    const kb = manageKeysKeyboard();
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
   function unauthText() {
     return '🔒 <b>Unauthorized</b>\nThis is a private admin bot.\nSend <code>/auth &lt;admin password&gt;</code> in this chat to pair your Telegram account.';
   }
@@ -703,7 +1032,7 @@ function start(ctx) {
       ctx.logActivity('global', 'admin:telegram', 'tg_admin_auth', 'telegram:' + userId, 'Telegram admin paired via /auth');
       ctx.saveDb();
       await send(chatId, '✅ <b>Authenticated</b> — you are now an admin of this bot.');
-      await showMain(chatId, null);
+      await showMain(chatId, null, true);
       return;
     }
     if (!isAdmin(userId)) {
@@ -724,21 +1053,22 @@ function start(ctx) {
     if (command === '/start' || command === '/menu' || command === '/help') {
       clearSession(userId);
       if (command === '/help') {
-        await send(chatId, '<b>Commands</b>\n/start — main menu (select 3105 / 3106)\n/menu — main menu\n/stats — dashboard stats\n/keys — universal keys\n/key &lt;KEY&gt; — key details\n/gen — generate universal keys\n/users — users &amp; devices\n/resellers — resellers\n/newreseller — create reseller\n/content — categories (App / Hologram / Mod Skin / Extras)\n/ipas — IPAs &amp; app updates\n/pricing — reseller pricing\n/activity — activity log\n/admins — bot admins\n/auth &lt;password&gt; — pair this account\n/logout — unpair this account\n/cancel — cancel current input\n/id — show your Telegram ID');
+        await send(chatId, '⚡ <b>MRCY EXTERNAL — CONTROL PANEL</b>\n\n/start — open main menu\n/gen — generate keys\n/keys — manage keys\n/options — edit options\n/slots — manage slots\n/auth &lt;password&gt; — pair this account\n/logout — unpair this account\n/cancel — cancel current input\n/id — show your Telegram ID');
         return;
       }
-      await showMain(chatId, null);
+      await showMain(chatId, null, true);
       return;
     }
     if (command === '/stats') { clearSession(userId); await showStats(chatId, null); return; }
     if (command === '/keys') { clearSession(userId); await showKeys(chatId, null, 'all', 0); return; }
     if (command === '/users' || command === '/devices') { clearSession(userId); await showUsers(chatId, null, 0); return; }
     if (command === '/resellers') { clearSession(userId); await showResellersPanel(chatId, null); return; }
-    if (command === '/content') { clearSession(userId); await showMain(chatId, null); return; }
+    if (command === '/content' || command === '/options' || command === '/editoptions') { clearSession(userId); await showOptionsVersions(chatId, null); return; }
     if (command === '/ipas') { clearSession(userId); await showIpaPanels(chatId, null); return; }
     if (command === '/activity') { clearSession(userId); await showActivity(chatId, null, 0); return; }
     if (command === '/admins') { clearSession(userId); await showAdmins(chatId, null, userId); return; }
-    if (command === '/gen') { clearSession(userId); await send(chatId, '➕ <b>Generate Universal Keys</b>\nChoose panel:', [[btn('📱 3105 Panel', 'gen:panel:3105'), btn('📱 3106 Panel', 'gen:panel:3106')], CANCEL_ROW]); return; }
+    if (command === '/gen') { clearSession(userId); await showGenHub(chatId, null); return; }
+    if (command === '/slots') { clearSession(userId); await showSlotCategories(chatId, null); return; }
     if (command === '/newreseller') { clearSession(userId); await send(chatId, 'Choose panel for the new reseller:', [[btn('📱 3105 Panel', 'rsnew:3105'), btn('📱 3106 Panel', 'rsnew:3106')], CANCEL_ROW]); return; }
     if (command === '/pricing') { clearSession(userId); await showPricingPanel(chatId, null); return; }
     if (command === '/key') {
@@ -769,12 +1099,10 @@ function start(ctx) {
         const origName = String(doc.file_name || 'feature.3105');
         const fileName = ctx.featureStoredName(s.data.ed, id, origName);
         const size = await downloadToFile(gf.result.file_path, path.join(ctx.FILES_DIR, fileName));
-        s.data.fid = id; s.data.fileName = fileName; s.data.size = size; s.step = 'game';
-        await send(chatId, `✅ File uploaded (${(size / 1024).toFixed(1)} KB)\n📎 <code>${esc(fileName)}</code>\n\n<b>Step 4/4 — Select Game Version</b>` + `\n${catMeta(s.data.sec).icon} ${catMeta(s.data.sec).title} • Version ${s.data.ed}`, [
-          [btn('🔥 Free Fire Normal', 'faddg:normal'), btn('👑 Free Fire MAX', 'faddg:max')],
-          CANCEL_ROW
-        ]);
-      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Versions', 'menu:main')]]); }
+        s.data.fid = id; s.data.fileName = fileName; s.data.size = size; s.step = 'desc';
+        const meta = catMeta(s.data.sec);
+        await send(chatId, '✅ File uploaded (' + (size / 1024).toFixed(1) + ' KB)\n📎 <code>' + esc(fileName) + '</code>\n\n📝 Step 3/4 — Send the <b>Feature Description</b> (or <code>-</code> to skip):\n' + meta.icon + ' ' + meta.title + ' • Version ' + s.data.ed + ' • ' + (s.data.g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'), [CANCEL_ROW]);
+      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Main Menu', 'menu:main')]]); }
       return true;
     }
     if (s.flow === 'feat_edit') {
@@ -794,7 +1122,7 @@ function start(ctx) {
         ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, `${d.g}/${d.sec} • file replaced ${fileName}`);
         ctx.saveDb(); clearSession(userId);
         await send(chatId, '✅ File replaced.\n\n' + featureDetailText(f, d.ed, d.sec, d.g), featureDetailKeyboard(d.ed, d.sec, d.g, f.id));
-      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Versions', 'menu:main')]]); }
+      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Main Menu', 'menu:main')]]); }
       return true;
     }
     if (s.flow === 'ipa_upload') {
@@ -826,52 +1154,58 @@ function start(ctx) {
     const db = ctx.getDb();
     const bad = async (text) => { await send(chatId, text, [[btn('✖ Cancel', 'c:cancel')]]); return true; };
 
-    // ----- Generate keys -----
+    // ----- Manage Keys: search by key -----
+    if (s.flow === 'key_search') {
+      const rawKey = String(text || '').trim();
+      if (!rawKey) return bad('Send the license key to search:');
+      const k = findKey(rawKey);
+      clearSession(userId);
+      if (!k) {
+        await send(chatId, '❌ <b>Key not found</b>\n\nNo key matches <code>' + esc(ctx.normalizeKey(rawKey) || rawKey) + '</code> in the database.\nCheck the key and try again.', [
+          [btn('🔍 Search Again', 'mkeys:search')],
+          [btn('🗂 Manage Keys', 'mkeys'), btn('🏠 Main Menu', 'menu:main')]
+        ]);
+        return true;
+      }
+      await send(chatId, keyMgmtText(k), keyMgmtKeyboard(k));
+      return true;
+    }
+
+    // ----- Generate keys (duration → count → note, or custom name → duration) -----
     if (s.flow === 'gen') {
-      if (s.step === 'days') {
-        const days = parseInt(text, 10);
-        if (!Number.isFinite(days) || days < 1 || days > 3650) return bad('Enter days between 1 and 3650.');
-        d.durationType = null; d.days = days; s.step = 'count';
-        await send(chatId, 'How many keys? (1–50)', [[btn('1', 'noop')]]); return true;
+      if (s.step === 'custom_name') {
+        const custom = String(ctx.normalizeKey(text) || '').trim();
+        if (!/^[A-Z0-9][A-Z0-9._-]{3,39}$/.test(custom)) return bad('Send a valid key name (4–40 chars: letters, numbers, . _ - only).\nExample: <code>MRCY-VIP-2026</code>');
+        if (db.keys.some((k) => k.key === custom)) return bad('This key name already exists. Send a different name.');
+        d.customName = custom;
+        await send(chatId, genAskDurationText(custom), genDurationKeyboard(true));
+        return true;
+      }
+      if (s.step === 'hours' || s.step === 'days') {
+        const value = parseFloat(text);
+        const isHours = s.step === 'hours';
+        const max = isHours ? 24 * 365 : 3650;
+        if (!Number.isFinite(value) || value <= 0 || value > max) return bad(isHours ? 'Enter custom hours between 0.1 and 8760.' : 'Enter custom days between 0.1 and 3650.');
+        d.durationSeconds = Math.round(value * (isHours ? 3600 : 86400));
+        if (d.customName) { await finishGenKeys(chatId, userId, d, 1); return true; }
+        s.step = 'count';
+        await send(chatId, 'Duration: <b>' + fmtDuration(d.durationSeconds) + '</b>\nHow many keys? Send a number (1–50):', [CANCEL_ROW]);
+        return true;
       }
       if (s.step === 'count') {
         const count = parseInt(text, 10);
         if (!Number.isFinite(count) || count < 1 || count > 50) return bad('Enter a number between 1 and 50.');
         d.count = count; s.step = 'note';
-        await send(chatId, 'Send a note for these keys (or send <code>-</code> to skip):');
+        await send(chatId, 'Send a note for these keys (or send <code>-</code> to skip):', [CANCEL_ROW]);
         return true;
       }
       if (s.step === 'note') {
         d.note = text === '-' ? '' : text.slice(0, 80);
-        const created = [];
-        const ed = db.editions[d.panel];
-        for (let i = 0; i < d.count; i++) {
-          let key = ctx.generateKey();
-          while (db.keys.some((k) => k.key === key)) key = ctx.generateKey();
-          const rec = {
-            key, status: 'active', durationDays: d.durationType ? ctx.DURATION_DAYS[d.durationType] : d.days,
-            durationType: d.durationType || null,
-            durationSeconds: d.durationType ? ctx.DURATION_MS[d.durationType] / 1000 : d.days * 86400,
-            edition: d.panel, origin: d.panel, note: d.note, createdAt: ctx.nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
-            createdBy: { type: 'admin', id: 'admin', name: 'Admin (Telegram)' }, usage: []
-          };
-          ctx.logKeyUsage(rec, 'created', 'Generated via Telegram bot (' + d.panel + ' panel, universal key)', 'admin:telegram');
-          db.keys.push(rec); created.push(rec);
-        }
-        ctx.logActivity(d.panel, 'admin:telegram', 'key_generate', created.length + ' key(s)', fmtDuration(created[0].durationSeconds) + ' • universal • ' + (d.note || 'no note'));
-        ctx.saveDb(); clearSession(userId);
-        const lines = ['✅ <b>Generated ' + created.length + ' universal key(s)</b>', 'Works on both 3105 and 3106 apps.', ''];
-        created.forEach((k) => lines.push('• <code>' + esc(k.key) + '</code> — ' + fmtDuration(ctx.durationSecondsFor(k))));
-        lines.push('', 'Tap a key to copy it:');
-        const kb = created.slice(0, 10).map((k) => ([btn(k.key, `key:${k.key}`)]));
-        kb.push([btn('🔑 Keys Menu', 'keys:all:0'), btn('🏠 Main Menu', 'menu:main')]);
-        await send(chatId, lines.join('\n'), kb);
-        void ed;
+        await finishGenKeys(chatId, userId, d, d.count || 1);
         return true;
       }
       return false;
     }
-
     // ----- Key amount (extend / reduce) -----
     if (s.flow === 'key_amount') {
       const amt = parseInt(text, 10);
@@ -1020,12 +1354,32 @@ function start(ctx) {
       return true;
     }
 
-    // ----- New feature (name → description → file → game select) -----
+    // ----- New feature: 1. Name → 2. File → 3. Description → 4. Confirm & Save -----
     if (s.flow === 'feat_add') {
-      if (s.step === 'name') { d.name = text.slice(0, 80); s.step = 'desc'; await send(chatId, '📝 Step 2/4 — Send a <b>description</b> for this feature (or <code>-</code> to skip):', [CANCEL_ROW]); return true; }
-      if (s.step === 'desc') { d.desc = text === '-' ? '' : text.slice(0, 300); s.step = 'file'; await send(chatId, '📎 Step 3/4 — Now send the <b>feature file</b> as a Telegram document (any file, max 20 MB).', [CANCEL_ROW]); return true; }
-      if (s.step === 'file') { await send(chatId, 'Please send the feature file as a Telegram document.', [CANCEL_ROW]); return true; }
-      if (s.step === 'game') { await send(chatId, 'Please choose the Game Version using the buttons above.', [[btn('🔥 Free Fire Normal', 'faddg:normal'), btn('👑 Free Fire MAX', 'faddg:max')], CANCEL_ROW]); return true; }
+      if (s.step === 'name') {
+        if (text.length < 2) return bad('Feature name is too short. Send the Feature Name:');
+        d.name = text.slice(0, 80); s.step = 'file';
+        await send(chatId, '📎 Step 2/4 — Upload the <b>Feature File</b> as a Telegram document (any file, max 20 MB):\n' + catMeta(d.sec).icon + ' ' + catMeta(d.sec).title + ' • Version ' + d.ed + ' • ' + (d.g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'), [CANCEL_ROW]);
+        return true;
+      }
+      if (s.step === 'file') { await send(chatId, 'Please upload the Feature File as a Telegram document.', [CANCEL_ROW]); return true; }
+      if (s.step === 'desc') {
+        d.desc = text === '-' ? '' : text.slice(0, 300); s.step = 'confirm';
+        const meta = catMeta(d.sec);
+        const lines = ['📋 <b>Feature Preview — Confirm &amp; Save</b>', ''];
+        lines.push('📌 <b>Name:</b> ' + esc(d.name));
+        lines.push('📝 <b>Description:</b> ' + esc(d.desc || '(no description)'));
+        lines.push('📎 <b>File:</b> ✅ Uploaded • <code>' + esc(d.fileName) + '</code> • ' + (Number(d.size) / 1024).toFixed(1) + ' KB');
+        lines.push('📂 <b>Slot:</b> ' + meta.icon + ' ' + meta.title + ' • Version ' + d.ed + ' • ' + (d.g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'));
+        lines.push('🔓 <b>Status:</b> Unlocked — visible in External app');
+        lines.push('', 'Press <b>✅ Confirm &amp; Save</b> to publish this feature, or ✖ Cancel.');
+        await send(chatId, lines.join('\n'), [
+          [btn('✅ Confirm & Save', 'faddsave:' + d.ed + ':' + d.sec + ':' + d.g)],
+          [CANCEL_ROW]
+        ]);
+        return true;
+      }
+      if (s.step === 'confirm') { await send(chatId, 'Press ✅ Confirm & Save to publish, or ✖ Cancel.', [[btn('✅ Confirm & Save', 'faddsave:' + d.ed + ':' + d.sec + ':' + d.g)], CANCEL_ROW]); return true; }
       return false;
     }
     if (s.flow === 'feat_edit') {
@@ -1122,42 +1476,134 @@ function start(ctx) {
     const data = String(q.data || '');
     const parts = data.split(':');
 
-    if (data === 'c:cancel') { const _s = getSession(userId); if (_s && _s.flow === 'feat_add' && _s.step === 'game' && _s.data && _s.data.fileName) { try { fs.unlinkSync(path.join(ctx.FILES_DIR, _s.data.fileName)); } catch (e) {} } clearSession(userId); await answer(q.id, 'Cancelled'); await showMain(chatId, messageId); return; }
+    if (data === 'c:cancel') { const _s = getSession(userId); if (_s && _s.flow === 'feat_add' && _s.data && _s.data.fileName) { try { fs.unlinkSync(path.join(ctx.FILES_DIR, _s.data.fileName)); } catch (e) {} } clearSession(userId); await answer(q.id, 'Cancelled'); await showMain(chatId, messageId); return; }
     if (data === 'noop') { await answer(q.id, ''); return; }
     if (!isAdmin(userId)) { await answer(q.id, 'Unauthorized'); await send(chatId, unauthText()); return; }
     await answer(q.id, '');
 
     try {
       if (data === 'menu:main') { clearSession(userId); await showMain(chatId, messageId); return; }
+      if (data === 'main:gen') { clearSession(userId); await showGenHub(chatId, messageId); return; }
+      if (data === 'main:opts') { clearSession(userId); await showOptionsVersions(chatId, messageId); return; }
+      if (data === 'main:slots') { clearSession(userId); await showSlotCategories(chatId, messageId); return; }
+      if (parts[0] === 'sc') { clearSession(userId); await showSlotPanel(chatId, messageId, parts[1], parts[2] || '3106', parts[3] || 'normal'); return; }
+      if (parts[0] === 'flist') { clearSession(userId); await showFeatureList(chatId, messageId, parts[1], parts[2], parts[3]); return; }
+      if (parts[0] === 'fsave') { ctx.saveDb(); await showFeatureDetail(chatId, messageId, parts[1], parts[2], parts[3], parts[4]); return; }
+      if (data === 'mkeys') { clearSession(userId); await showManageKeys(chatId, messageId); return; }
+      if (data === 'mkeys:search') { clearSession(userId); setSession(userId, 'key_search', '', {}); await edit(chatId, messageId, '🔍 <b>Search / Manage Key</b>\n\nSend or paste the license key you want to manage:\n<code>MRCY-XXXX-XXXX-XXXX</code>', [CANCEL_ROW]); return; }
+      if (parts[0] === 'sl' && parts[1] && parts[2] && parts[3]) { clearSession(userId); await sendSlotPreview(chatId, parts[1], parts[2], parts[3]); await showCategory(chatId, messageId, parts[1], parts[2], parts[3]); return; }
       if (data === 'menu:stats') { await showStats(chatId, messageId); return; }
+      if (parts[0] === 'km' || parts[0] === 'kmd') {
+        const isConfirm = parts[0] === 'kmd';
+        const act = parts[1];
+        const key = parts.slice(2).join(':');
+        const k = findKey(key);
+        if (!k) { await edit(chatId, messageId, '❌ <b>Key not found</b>\n\nNo matching key in the database. Tap 🔍 Search / Manage Key to try again.', [[btn('🔍 Search / Manage Key', 'mkeys:search')], [btn('🏠 Main Menu', 'menu:main')]]); return; }
+        if (!isConfirm) {
+          if (act === 'show') { await edit(chatId, messageId, keyMgmtText(k), keyMgmtKeyboard(k)); return; }
+          if (act === 'pause') {
+            k.status = 'disabled';
+            ctx.logKeyUsage(k, 'paused', 'Key paused via Telegram (access suspended)', 'admin:telegram');
+            ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_pause', k.key, 'Paused — access suspended via Manage Keys');
+            ctx.saveDb();
+            await edit(chatId, messageId, '⏸ <b>Key paused</b> — access suspended on 3105 &amp; 3106.\n\n' + keyMgmtText(k), keyMgmtKeyboard(k));
+            return;
+          }
+          if (act === 'resume') {
+            k.status = 'active';
+            ctx.logKeyUsage(k, 'resumed', 'Key resumed via Telegram (access restored)', 'admin:telegram');
+            ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_resume', k.key, 'Resumed — access restored via Manage Keys');
+            ctx.saveDb();
+            await edit(chatId, messageId, '▶️ <b>Key resumed</b> — access restored on 3105 &amp; 3106.\n\n' + keyMgmtText(k), keyMgmtKeyboard(k));
+            return;
+          }
+          if (act === 'reset' || act === 'delete') {
+            const isReset = act === 'reset';
+            await edit(chatId, messageId,
+              (isReset ? '🔄 <b>Reset Key</b>' : '🗑 <b>Delete Key</b>') + ' — <code>' + esc(k.key) + '</code>?\n\n' +
+              (isReset ? 'Device binding (HWID), activation and expiry will be cleared. The key can be activated again on any device.' : 'This permanently deletes the key. Any connected device loses access immediately.'),
+              [[btn(isReset ? '✅ Yes, reset key' : '✅ Yes, delete key', 'kmd:' + act + ':' + k.key), btn('✖ Cancel', 'km:show:' + k.key)]]);
+            return;
+          }
+          return;
+        }
+        if (act === 'reset') {
+          k.activatedAt = null; k.expiresAt = null; k.deviceId = null; k.lastUsedAt = null;
+          ctx.getDb().sessions = ctx.getDb().sessions.filter((ss) => ss.key !== k.key);
+          ctx.logKeyUsage(k, 'reset', 'Reset via Telegram (Manage Keys): device binding & expiry cleared', 'admin:telegram');
+          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_reset', k.key, 'Reset via Manage Keys — device binding & expiry cleared');
+          ctx.saveDb();
+          await edit(chatId, messageId, '✅ <b>Key reset</b> — device binding, activation and expiry cleared.\n\n' + keyMgmtText(k), keyMgmtKeyboard(k));
+          return;
+        }
+        if (act === 'delete') {
+          ctx.getDb().keys = ctx.getDb().keys.filter((x) => x.key !== k.key);
+          ctx.getDb().sessions = ctx.getDb().sessions.filter((ss) => ss.key !== k.key);
+          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_delete', k.key, 'Deleted via Manage Keys');
+          ctx.saveDb();
+          await edit(chatId, messageId, '🗑 Key <code>' + esc(k.key) + '</code> deleted permanently.\n\nConnected devices lost access immediately.', [
+            [btn('🔍 Search Another Key', 'mkeys:search'), btn('🗂 Manage Keys', 'mkeys')],
+            [btn('🏠 Main Menu', 'menu:main')]
+          ]);
+          return;
+        }
+        return;
+      }
       if (data === 'menu:keys' || parts[0] === 'keys') { await showKeys(chatId, messageId, parts[0] === 'keys' ? (parts[1] || 'all') : 'all', parts[0] === 'keys' ? parts[2] : 0); return; }
       if (parts[0] === 'key') { await showKey(chatId, messageId, parts.slice(1).join(':')); return; }
       if (data === 'menu:users' || parts[0] === 'users') { await showUsers(chatId, messageId, parts[0] === 'users' ? parts[1] : 0); return; }
       if (parts[0] === 'usr') { const k = findKey(parts.slice(1).join(':')); if (!k) return; await edit(chatId, messageId, '👤 <b>User / Device</b>\n\n' + keyDetailText(k), keyDetailKeyboard(k)); return; }
 
-      // Keys generation
+      // Keys generation (duration picker: 1h / 1d / 7d / 15d / 3d / 30d / custom hours / custom days / custom name)
       if (parts[0] === 'gen') {
-        if (parts[1] === 'start' || parts[1] === 'panel') {
-          if (parts[1] === 'start') { await edit(chatId, messageId, '➕ <b>Generate Universal Keys</b>\nChoose panel:', [[btn('📱 3105 Panel', 'gen:panel:3105'), btn('📱 3106 Panel', 'gen:panel:3106')], CANCEL_ROW]); return; }
-          const panel = parts[2];
-          await edit(chatId, messageId, `➕ <b>Generate Universal Keys</b> — ${panel} panel\nChoose duration type:`, [
-            [btn('⏱ Hourly (1h)', `gen:dur:${panel}:hourly`), btn('📅 Weekly (7d)', `gen:dur:${panel}:weekly`)],
-            [btn('🗓 Monthly (30d)', `gen:dur:${panel}:monthly`), btn('✏️ Custom days', `gen:dur:${panel}:custom`)],
-            CANCEL_ROW
-          ]);
+        if (parts[1] === 'start') {
+          clearSession(userId);
+          await edit(chatId, messageId, genAskDurationText(''), genDurationKeyboard(false));
           return;
         }
-        if (parts[1] === 'dur' && parts.length >= 4) {
-          const panel = parts[2], tp = parts[3];
-          if (tp === 'custom') { setSession(userId, 'gen', 'days', { panel }); await edit(chatId, messageId, 'Send duration in <b>days</b> (1–3650):', [CANCEL_ROW]); return; }
-          setSession(userId, 'gen', 'count', { panel, durationType: tp, days: ctx.DURATION_DAYS[tp] });
-          await edit(chatId, messageId, `Duration: <b>${tp}</b>\nHow many keys? Send a number (1–50):`, [CANCEL_ROW]);
+        if (parts[1] === 'name') {
+          setSession(userId, 'gen', 'custom_name', {});
+          await edit(chatId, messageId, '✏️ <b>Custom Name Key</b>\n\nSend the custom key name (4–40 chars: letters, numbers, . _ -).\nExample: <code>MRCY-VIP-2026</code>', [CANCEL_ROW]);
           return;
         }
-        await edit(chatId, messageId, '➕ <b>Generate Universal Keys</b>\nChoose panel:', [[btn('📱 3105 Panel', 'gen:panel:3105'), btn('📱 3106 Panel', 'gen:panel:3106')], CANCEL_ROW]);
+        if (parts[1] === 'dur') {
+          let code = parts[2];
+          if (parts.length >= 4) {
+            const legacy = { hourly: '1h', weekly: '7d', monthly: '30d', custom: 'cd' };
+            code = legacy[parts[3]] || '1d';
+          }
+          if (code === 'ch' || code === 'cd') {
+            setSession(userId, 'gen', code === 'ch' ? 'hours' : 'days', {});
+            await edit(chatId, messageId, code === 'ch' ? '⏱ Send custom duration in <b>hours</b> (e.g. 2 or 12):' : '📅 Send custom duration in <b>days</b> (e.g. 5 or 45):', [CANCEL_ROW]);
+            return;
+          }
+          const sec = genDurationSeconds(code);
+          if (!sec) { await edit(chatId, messageId, genAskDurationText(''), genDurationKeyboard(false)); return; }
+          setSession(userId, 'gen', 'count', { panel: '3106', durationSeconds: sec, customName: null });
+          await edit(chatId, messageId, '🔑 <b>Generate MRCY Key</b>\n\nDuration: <b>' + fmtDuration(sec) + '</b>\nHow many keys? Send a number (1–50):', [CANCEL_ROW]);
+          return;
+        }
+        if (parts[1] === 'cndur') {
+          const code = parts[2];
+          const s = getSession(userId);
+          if (!s || s.flow !== 'gen' || !s.data.customName) {
+            await edit(chatId, messageId, 'Session expired. Tap ✏️ Custom Name Key again.', [[btn('🔑 Generate Keys', 'gen:start')], [btn('🏠 Main Menu', 'menu:main')]]);
+            return;
+          }
+          if (code === 'ch' || code === 'cd') {
+            s.step = code === 'ch' ? 'hours' : 'days';
+            await edit(chatId, messageId, code === 'ch' ? '⏱ Send custom duration in <b>hours</b> (e.g. 2 or 12):' : '📅 Send custom duration in <b>days</b> (e.g. 5 or 45):', [CANCEL_ROW]);
+            return;
+          }
+          const sec = genDurationSeconds(code);
+          if (!sec) return;
+          s.data.durationSeconds = sec;
+          await finishGenKeys(chatId, userId, s.data, 1);
+          return;
+        }
+        await edit(chatId, messageId, genAskDurationText(''), genDurationKeyboard(false));
         return;
       }
-
       // Key actions
       if (parts[0] === 'kx') {
         const key = parts.slice(1, -1).join(':');
@@ -1333,7 +1779,7 @@ function start(ctx) {
       }
       if (parts[0] === 'faddg') {
         const s = getSession(userId);
-        if (!s || s.flow !== 'feat_add' || s.step !== 'game') { await edit(chatId, messageId, 'Session expired. Start again from 📥 Import.', [[btn('🏠 Versions', 'menu:main')]]); return; }
+        if (!s || s.flow !== 'feat_add' || s.step !== 'game') { await edit(chatId, messageId, 'Session expired. Start again from 📥 Import.', [[btn('🏠 Main Menu', 'menu:main')]]); return; }
         const g = parts[1] === 'max' ? 'max' : 'normal';
         const d = s.data;
         const db = ctx.getDb();
@@ -1346,12 +1792,28 @@ function start(ctx) {
         ctx.saveDb(); clearSession(userId);
         const meta = catMeta(d.sec);
         await edit(chatId, messageId, `✅ <b>Feature added!</b>\n\n${meta.icon} ${meta.title} • Version ${d.ed} • ${g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'}\n\n${featureDetailText(feature, d.ed, d.sec, g)}`, [
-          [btn('📂 Open Category', `catg:${d.ed}:${d.sec}:${g}`), btn('📥 Import More', `imp:${d.ed}:${d.sec}:${g}`)],
-          [btn(`◀ Version ${d.ed}`, `v:${d.ed}`), btn('🏠 Versions', 'menu:main')]
+          [btn('📂 Open Slot', `catg:${d.ed}:${d.sec}:${g}`), btn('➕ Add Another', `addf:${d.ed}:${d.sec}:${g}`)],
+          [btn('🏠 Main Menu', 'menu:main')]
         ]);
         return;
       }
-      if (parts[0] === 'catf') { clearSession(userId); await showFeatureDetail(chatId, messageId, parts[1], parts[2], parts[3], parts[4]); return; }
+      if (parts[0] === 'faddsave') {
+        const s = getSession(userId);
+        if (!s || s.flow !== 'feat_add' || s.step !== 'confirm') { await edit(chatId, messageId, 'Session expired. Start again from ➕ Add New Feature.', [[btn('📂 Manage Slots', 'main:slots')], [btn('🏠 Main Menu', 'menu:main')]]); return; }
+        const d = s.data;
+        const db = ctx.getDb();
+        const e = db.editions[d.ed];
+        const feature = { id: d.fid, name: d.name, subtitle: d.desc || '', icon: catDefaultIcon(d.sec), fileName: d.fileName, size: d.size, enabled: true, updatedAt: ctx.nowIso() };
+        const list = e.games[d.g].sections[d.sec] || (e.games[d.g].sections[d.sec] = []);
+        list.push(feature);
+        e.updatedAt = ctx.nowIso();
+        ctx.logActivity(d.ed, 'admin:telegram', 'feature_add', feature.name, d.g + '/' + d.sec + ' • ' + feature.fileName);
+        ctx.saveDb(); clearSession(userId);
+        await sendFeaturePreview(chatId, feature, d.ed, d.sec, d.g);
+        await edit(chatId, messageId, '✅ <b>Feature saved &amp; published!</b>\n\n' + featureDetailText(feature, d.ed, d.sec, d.g), featureDetailKeyboard(d.ed, d.sec, d.g, feature.id));
+        return;
+      }
+      if (parts[0] === 'catf') { clearSession(userId); await showFeatureDetail(chatId, messageId, parts[1], parts[2], parts[3], parts[4], true); return; }
       if (parts[0] === 'ef') {
         const [_, ed, sec, g, fid, field] = parts;
         const f = findFeatureById(ed, sec, g, fid);
@@ -1369,8 +1831,11 @@ function start(ctx) {
         if (f) {
           f.enabled = f.enabled === false;
           f.updatedAt = ctx.nowIso();
-          ctx.getDb().editions[ed].updatedAt = ctx.nowIso();
-          ctx.logActivity(ed, 'admin:telegram', 'feature_update', f.name, g + '/' + sec + ' • ' + (f.enabled ? 'VISIBLE' : 'HIDDEN'));
+          const lockedNow = f.enabled === false;
+          const touched = applyFeatureLock(f, sec);
+          const edKeys = new Set([ed].concat(touched));
+          for (const k of edKeys) { if (ctx.getDb().editions[k]) ctx.getDb().editions[k].updatedAt = ctx.nowIso(); }
+          ctx.logActivity(ed, 'admin:telegram', 'feature_update', f.name, g + '/' + sec + ' • ' + (lockedNow ? 'LOCKED (hidden from app)' : 'UNLOCKED (visible in app)') + (touched.length ? ' • synced: ' + touched.join(',') : ''));
           ctx.saveDb();
           await showFeatureDetail(chatId, messageId, ed, sec, g, fid);
         }
