@@ -17,6 +17,25 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+// Secrets (Telegram bot token, admin ids, admin password) are read from the
+// environment or from an untracked .env file next to this script. They are
+// never hardcoded in the backend sources or shipped inside any IPA.
+function loadEnvFile() {
+  try {
+    const envPath = process.env.MRCY_ENV_FILE || path.join(__dirname, '.env');
+    const text = fs.readFileSync(envPath, 'utf8');
+    for (const line of text.split(/\r?\n/)) {
+      const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+      if (!m) continue;
+      if (process.env[m[1]] != null) continue;
+      let v = m[2];
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+      process.env[m[1]] = v;
+    }
+  } catch (e) { /* no .env file — env vars only */ }
+}
+loadEnvFile();
+
 const PORT = parseInt(process.env.PORT || '8787', 10);
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'mrcy-admin';
 const DATA_DIR = process.env.MRCY_DATA_DIR ? path.resolve(process.env.MRCY_DATA_DIR) : path.join(__dirname, 'data');
@@ -58,6 +77,7 @@ function defaultDb() {
     keys: [],
     sessions: [],
     activityLog: [],
+    telegram: { adminIds: [] },
     editions: { '3105': defaultEdition(), '3106': defaultEdition() },
     updatedAt: nowIso()
   };
@@ -217,6 +237,9 @@ function loadDb() {
       out.keys = normalizeKeys(raw.keys);
       out.sessions = Array.isArray(raw.sessions) ? raw.sessions : [];
     }
+    out.telegram = {
+      adminIds: Array.isArray(raw && raw.telegram && raw.telegram.adminIds) ? raw.telegram.adminIds.map(String) : []
+    };
     out.updatedAt = (raw && raw.updatedAt) || nowIso();
     fs.writeFileSync(DB_FILE, JSON.stringify(out, null, 2));
     return out;
@@ -1050,3 +1073,36 @@ server.listen(PORT, () => {
   console.log(`Admin dashboard: http://localhost:${PORT}/admin  (password: ${ADMIN_PASSWORD})`);
   console.log('Panels: /e/3105/... (IPA 3105) and /e/3106/... (IPA 3106) • Universal key system active');
 });
+
+// Telegram Admin Bot — full admin control through Telegram (token from env/.env).
+try {
+  require('./telegram').start({
+    getDb: () => db,
+    saveDb,
+    nowIso,
+    newId,
+    esc,
+    normalizeKey,
+    generateKey,
+    computeKeyStatus,
+    publicKey,
+    durationSecondsFor,
+    DURATION_MS,
+    DURATION_DAYS,
+    EDITIONS,
+    GAMES,
+    SECTIONS,
+    logActivity,
+    logKeyUsage,
+    syncSessionsForKey,
+    statsSnapshot,
+    featureStoredName,
+    ipaStoredName,
+    safeFileName,
+    recordTx,
+    FILES_DIR,
+    adminPassword: ADMIN_PASSWORD
+  });
+} catch (err) {
+  console.log('[telegram] failed to start: ' + (err && err.message));
+}
