@@ -307,7 +307,8 @@ function start(ctx) {
       [btn('🔑 Generate Keys', 'm:gen'), btn('🗝 Manage Keys', 'm:keys')],
       [btn('📂 Manage Slots', 'm:slots'), btn('✏️ Edit Option Names', 'm:opts')],
       [btn('📥 Download Slot Files', 'm:dl'), btn('📢 Channel Link', 'm:chan')],
-      [btn('🛠 Maintenance Mode', 'm:maint'), btn('🏪 Resellers', 'm:rsl')]
+      [btn('🛠 Maintenance Mode', 'm:maint'), btn('🏪 Resellers', 'm:rsl')],
+      [btn('👥 Clients & Usage', 'm:usage')]
     ];
   }
   async function showHome(chatId, messageId, photo) {
@@ -382,6 +383,87 @@ function start(ctx) {
     kb.push([btn('🗝 Manage Keys', 'm:keys'), btn('🏠 Main Menu', 'home')]);
     await send(chatId, lines.join('\n').slice(0, 4096), kb);
     return created;
+  }
+
+  // ---------- Clients & Usage (device activity) ----------
+  const USAGE_PAGE = 8;
+  function usageRecords() {
+    const db = ctx.getDb();
+    const map = (db && db.usage && typeof db.usage === 'object') ? db.usage : {};
+    return Object.keys(map).map((k) => map[k]).filter((r) => r && typeof r === 'object')
+      .sort((a, b) => Number(b.lastSeen || 0) - Number(a.lastSeen || 0));
+  }
+  function usageAgo(sec) {
+    const d = Math.max(0, Math.floor(Date.now() / 1000) - Number(sec || 0));
+    if (d < 60) return d + 's ago';
+    if (d < 3600) return Math.floor(d / 60) + 'm ago';
+    if (d < 86400) return Math.floor(d / 3600) + 'h ago';
+    return Math.floor(d / 86400) + 'd ago';
+  }
+  function usageDate(sec) {
+    const n = Number(sec || 0);
+    if (!n) return '—';
+    return fmtDate(new Date(n * 1000).toISOString());
+  }
+  async function showUsageList(chatId, messageId, page, prefix) {
+    const all = usageRecords();
+    const pages = Math.max(1, Math.ceil(all.length / USAGE_PAGE));
+    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    const slice = all.slice(page * USAGE_PAGE, page * USAGE_PAGE + USAGE_PAGE);
+    const lines = [];
+    lines.push((prefix ? prefix + '\n\n' : '') + '👥 <b>Clients &amp; Usage</b>');
+    lines.push('');
+    lines.push('Tracked devices: <b>' + all.length + '</b> • Total sessions: <b>' + all.reduce((n, r) => n + (Number(r.sessions) || 0), 0) + '</b>');
+    lines.push('');
+    if (all.length) {
+      slice.forEach((r, i) => {
+        const n = page * USAGE_PAGE + i + 1;
+        lines.push(n + '. 🔑 <code>' + esc(String(r.key || 'UNKNOWN').slice(0, 30)) + '</code>' + (r.model ? ' • 📱 ' + esc(String(r.model).slice(0, 18)) : ''));
+        lines.push('    🆔 <code>' + esc(String(r.device || 'unknown').slice(0, 22)) + '</code> • ⏱ ' + fmtDuration(r.totalSeconds || 0) + ' • ' + usageAgo(r.lastSeen));
+      });
+      lines.push('');
+      lines.push('Page ' + (page + 1) + '/' + pages + ' • Tap a device to open details.');
+    } else {
+      lines.push('No devices tracked yet. App activate / verify / usage ping hone par yahan show honge.');
+    }
+    const rows = [];
+    slice.forEach((r, i) => {
+      const label = (r.model ? String(r.model).slice(0, 12) + ' • ' : '') + String(r.key || r.device || 'device').slice(0, 16) + ' • ' + usageAgo(r.lastSeen);
+      rows.push([btn('📱 ' + label, 'uv:' + page + ':' + i)]);
+    });
+    const nav = [];
+    if (page > 0) nav.push(btn('◀ Prev', 'usage:' + (page - 1)));
+    if (pages > 1) nav.push(btn((page + 1) + '/' + pages, 'noop'));
+    if (page < pages - 1) nav.push(btn('Next ▶', 'usage:' + (page + 1)));
+    if (nav.length) rows.push(nav);
+    rows.push([btn('🔄 Refresh', 'usage:' + page), btn('🏠 Main Menu', 'home')]);
+    const text = lines.join('\n');
+    if (messageId) await edit(chatId, messageId, text.slice(0, 4096), rows); else await send(chatId, text, rows);
+  }
+  async function showUsageClient(chatId, messageId, page, slot) {
+    const all = usageRecords();
+    const idx = (Number(page) || 0) * USAGE_PAGE + (Number(slot) || 0);
+    const r = all[idx];
+    if (!r) { await edit(chatId, messageId, 'Client record not found — list updated.', [[btn('◀ Clients & Usage', 'usage:0')], HOME_ROW]); return; }
+    const lines = [];
+    lines.push('📱 <b>CLIENT / DEVICE DETAILS</b>');
+    lines.push('');
+    lines.push('🔑 <b>Key:</b> <code>' + esc(r.key || '—') + '</code>');
+    lines.push('🆔 <b>Device / HWID:</b> <code>' + esc(r.device || '—') + '</code>');
+    lines.push('🌐 <b>IP:</b> ' + esc(r.ip || '—'));
+    lines.push('📱 <b>Model:</b> ' + esc(r.model || '—'));
+    lines.push('🍏 <b>iOS:</b> ' + esc(r.ios || '—'));
+    lines.push('🎮 <b>Game Mode:</b> ' + esc(r.gameMode || '—'));
+    lines.push('📦 <b>Version:</b> ' + esc(r.edition || '—'));
+    lines.push('🕒 <b>First Seen:</b> ' + esc(usageDate(r.firstSeen)));
+    lines.push('🕒 <b>Last Seen:</b> ' + esc(usageDate(r.lastSeen)) + ' (' + usageAgo(r.lastSeen) + ')');
+    lines.push('⏱ <b>Total Time:</b> ' + fmtDuration(r.totalSeconds || 0));
+    lines.push('🔁 <b>Sessions:</b> ' + (Number(r.sessions) || 0) + ' • Last event: ' + esc(r.lastEvent || 'ping'));
+    if (r.key && r.key !== 'UNKNOWN') {
+      const k = findKey(r.key);
+      lines.push('📌 <b>Key Status:</b> ' + (k ? keyDisplayStatus(k).icon + ' ' + keyDisplayStatus(k).label : 'not found in key DB'));
+    }
+    await edit(chatId, messageId, lines.join('\n').slice(0, 4096), [[btn('🔄 Refresh', 'uv:' + page + ':' + slot), btn('◀ Clients & Usage', 'usage:' + page)], HOME_ROW]);
   }
 
   // ---------- Manage Keys ----------
@@ -846,7 +928,7 @@ function start(ctx) {
     if (command === '/start' || command === '/menu' || command === '/help') {
       clearSession(userId);
       if (command === '/help') {
-        await send(chatId, '⚡ <b>MRCY External — Admin Board</b>\n\n/start — open admin dashboard\n/gen — generate keys\n/keys — manage keys\n/slots — manage slots\n/options — edit option names\n/downloads — download slot files\n/channel — channel link\n/maintenance — maintenance mode\n/resellers — resellers manager\n/auth &lt;password&gt; — pair this account\n/logout — unpair this account\n/cancel — cancel current input\n/id — show your Telegram ID');
+        await send(chatId, '⚡ <b>MRCY External — Admin Board</b>\n\n/start — open admin dashboard\n/gen — generate keys\n/keys — manage keys\n/slots — manage slots\n/options — edit option names\n/downloads — download slot files\n/channel — channel link\n/maintenance — maintenance mode\n/resellers — resellers manager\n/clients — clients &amp; usage tracking\n/auth &lt;password&gt; — pair this account\n/logout — unpair this account\n/cancel — cancel current input\n/id — show your Telegram ID');
         return;
       }
       await showHome(chatId, null, true);
@@ -870,6 +952,7 @@ function start(ctx) {
     if (command === '/channel') { clearSession(userId); await showChannel(chatId, null); return; }
     if (command === '/maintenance') { clearSession(userId); await showMaintenance(chatId, null); return; }
     if (command === '/resellers') { clearSession(userId); await showResellers(chatId, null); return; }
+    if (command === '/clients' || command === '/usage') { clearSession(userId); await showUsageList(chatId, null, 0); return; }
 
     // Active session input?
     const s = getSession(userId);
@@ -1210,6 +1293,10 @@ function start(ctx) {
       if (data === 'm:chan') { clearSession(userId); await showChannel(chatId, messageId); return; }
       if (data === 'm:maint') { clearSession(userId); await showMaintenance(chatId, messageId); return; }
       if (data === 'm:rsl') { clearSession(userId); await showResellers(chatId, messageId); return; }
+      // ----- Clients & Usage -----
+      if (data === 'm:usage') { clearSession(userId); await showUsageList(chatId, messageId, 0); return; }
+      if (parts[0] === 'usage') { clearSession(userId); await showUsageList(chatId, messageId, parts[1]); return; }
+      if (parts[0] === 'uv') { clearSession(userId); await showUsageClient(chatId, messageId, parts[1], parts[2]); return; }
 
       // ----- Generate Keys -----
       if (parts[0] === 'gen') {

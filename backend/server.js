@@ -449,7 +449,60 @@ async function handle(req, res, url) {
   const ed = db.editions[edition];
   const editionPrefix = '/e/' + edition;
 
-  // ------------------------- Public API -------------------------
+// ------------------------- Clients & usage tracking (device activity) -------------------------
+// Mirrors the usage log concept of the 3105 reference server: one record per
+// key|device pair with model/iOS/game mode, sessions and accumulated time.
+function usageStore() {
+  if (!db.usage || typeof db.usage !== 'object') db.usage = {};
+  return db.usage;
+}
+function usageClientIp(req) {
+  const fwd = String((req && req.headers && req.headers['x-forwarded-for']) || '').split(',')[0].trim();
+  return fwd || (req && req.socket && req.socket.remoteAddress) || '';
+}
+function recordUsage(req, info) {
+  const rawKey = String((info && info.key) || '').trim();
+  const key = rawKey ? (normalizeKey(rawKey) || rawKey.toUpperCase()) : '';
+  const device = String((info && (info.device || info.deviceId || info.hwid)) || '').trim();
+  if (!key && !device) return null;
+  const store = usageStore();
+  const id = (key || 'UNKNOWN') + '|' + (device || 'unknown');
+  const nowSec = Math.floor(Date.now() / 1000);
+  let rec = store[id];
+  if (!rec) {
+    const ids = Object.keys(store);
+    if (ids.length >= 3000) {
+      ids.sort((a, b) => Number((store[a] && store[a].lastSeen) || 0) - Number((store[b] && store[b].lastSeen) || 0));
+      for (const old of ids.slice(0, ids.length - 2999)) delete store[old];
+    }
+    rec = {
+      id, key: key || 'UNKNOWN', device: device || 'unknown', ip: '',
+      model: '', ios: '', gameMode: '', edition: '', firstSeen: nowSec, lastSeen: nowSec,
+      totalSeconds: 0, sessions: 0, lastEvent: 'ping'
+    };
+    store[id] = rec;
+  }
+  const ip = usageClientIp(req);
+  if (ip) rec.ip = ip;
+  if (info.model) rec.model = String(info.model).slice(0, 60);
+  if (info.ios) rec.ios = String(info.ios).slice(0, 40);
+  const gm = info.gameMode || info.game_mode || info.game || '';
+  if (gm) rec.gameMode = String(gm).slice(0, 30);
+  if (info.edition) rec.edition = String(info.edition).slice(0, 10);
+  const event = String(info.event || 'ping').slice(0, 20);
+  if (event === 'activate' || event === 'login') rec.sessions = Number(rec.sessions || 0) + 1;
+  else if (nowSec - Number(rec.lastSeen || 0) > 180) rec.sessions = Number(rec.sessions || 0) + 1;
+  rec.lastSeen = nowSec;
+  rec.totalSeconds = Number(rec.totalSeconds || 0) + Math.max(0, Math.min(120, parseInt(info.seconds, 10) || 0));
+  rec.lastEvent = event;
+  return rec;
+}
+function publicUsageList() {
+  return Object.keys(usageStore()).map((k) => usageStore()[k]).filter((r) => r && typeof r === 'object')
+    .sort((a, b) => Number(b.lastSeen || 0) - Number(a.lastSeen || 0));
+}
+
+// ------------------------- Public API -------------------------
   if (pathname === '/api/v1/health') {
     return sendJson(res, 200, { ok: true, service: 'mrcy-external-backend', edition, editions: EDITIONS, keySystem: 'universal', time: nowIso() });
   }
@@ -462,6 +515,37 @@ async function handle(req, res, url) {
   if (pathname === '/api/v1/config' && method === 'GET') {
     const mt = activeMaintenance();
     return sendJson(res, 200, { ok: true, channelLink: boardChannelLink(), maintenance: mt });
+  }
+
+  // App usage ping: records device activity (key/token + device + optional model/iOS/game/seconds).
+  if (pathname === '/api/v1/usage/ping' && method === 'POST') {
+    const body = await readJson(req);
+    const token = String(body.token || '');
+    let device = String(body.deviceId || body.device || body.hwid || '').trim();
+    let record = null;
+    if (token) {
+      const session = db.sessions.find((s) => s.token === token);
+      if (session) {
+        record = db.keys.find((k) => k.key === session.key) || null;
+        if (!device) device = session.deviceId || '';
+      }
+    }
+    const rawKey = normalizeKey(body.key || '');
+    if (!record && rawKey) record = db.keys.find((k) => k.key === rawKey) || null;
+    if (!record && !device) return sendJson(res, 400, { error: 'key or deviceId is required.' });
+    if (!device && record) device = record.deviceId || '';
+    const rec = recordUsage(req, {
+      key: record ? record.key : rawKey,
+      device,
+      event: body.event || 'ping',
+      edition,
+      model: body.model || body.deviceModel || '',
+      ios: body.ios || body.iosVersion || '',
+      gameMode: body.gameMode || body.game_mode || body.mode || '',
+      seconds: body.seconds || body.uptime || body.duration || 0
+    });
+    saveDb();
+    return sendJson(res, 200, { ok: true, id: rec ? rec.id : '' });
   }
 
   if (pathname === '/api/v1/ipas' && method === 'GET') {
@@ -556,6 +640,11 @@ async function handle(req, res, url) {
     record.lastUsedAt = nowIso();
     const token = crypto.randomBytes(24).toString('hex');
     db.sessions.push({ token, key: record.key, deviceId: record.deviceId || '', expiresAt: record.expiresAt, edition, createdAt: nowIso() });
+    recordUsage(req, {
+      key: record.key, device: record.deviceId || deviceId, event: 'activate', edition,
+      model: body.model || body.deviceModel, ios: body.ios || body.iosVersion,
+      gameMode: body.gameMode || body.game_mode || body.mode, seconds: body.seconds
+    });
     db.sessions = db.sessions.filter((s) => new Date(s.expiresAt).getTime() > Date.now());
     saveDb();
     return sendJson(res, 200, { ok: true, edition, token, key: record.key, activatedAt: record.activatedAt, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
@@ -578,6 +667,11 @@ async function handle(req, res, url) {
       return sendJson(res, 403, { error: 'License key is bound to another device.' });
     }
     record.lastUsedAt = nowIso();
+    recordUsage(req, {
+      key: record.key, device: deviceId || record.deviceId || '', event: 'verify', edition,
+      model: body.model || body.deviceModel, ios: body.ios || body.iosVersion,
+      gameMode: body.gameMode || body.game_mode || body.mode, seconds: body.seconds
+    });
     session.expiresAt = record.expiresAt;
     saveDb();
     return sendJson(res, 200, { ok: true, edition, key: record.key, activatedAt: record.activatedAt, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
@@ -597,6 +691,7 @@ async function handle(req, res, url) {
       record.lastUsedAt = nowIso();
       logKeyUsage(record, 'logout', 'Logged out from ' + edition + ' app' + (deviceId ? (' • device ' + deviceId.slice(0, 12)) : ''), 'app:' + edition);
       logActivity(edition, 'app:' + edition, 'key_logout', record.key, 'Logged out — active session cleared');
+      recordUsage(req, { key: record.key, device: deviceId || record.deviceId || '', event: 'logout', edition });
       saveDb();
     }
     return sendJson(res, 200, { ok: true, edition, loggedOut: !!(session && record) });
@@ -937,6 +1032,9 @@ async function handle(req, res, url) {
     }
 
     // ---- Content manager ----
+    if (pathname === '/api/admin/usage' && method === 'GET') {
+      return sendJson(res, 200, { usage: publicUsageList() });
+    }
     if (pathname === '/api/admin/content' && method === 'GET') {
       return sendJson(res, 200, { edition, games: ed.games, sections: SECTIONS, ipas: ed.ipas || {} });
     }
