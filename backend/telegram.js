@@ -698,7 +698,7 @@ function start(ctx) {
     lines.push('🏪 <b>MRCY EXTERNAL — RESELLER PANEL</b>');
     lines.push('');
     lines.push('🆔 Reseller ID: <code>' + esc(r.telegramId) + '</code>');
-    lines.push('💰 Available Credits: <b>' + (Number(r.credits) || 0) + '</b>');
+    lines.push('💰 Your Available Credits: <b>' + (Number(r.credits) || 0) + '</b>');
     lines.push('');
     lines.push('Select a key duration to generate your key:');
     return lines.join('\n');
@@ -765,8 +765,8 @@ function start(ctx) {
       await edit(chatId, messageId, '⚠️ <b>Generation failed</b> — no credits were deducted. Please try again.', resellerMenuKeyboard());
       return;
     }
-    // Reseller receives ONLY the generated key (normal format, no reseller name).
-    await edit(chatId, messageId, '🔑 <code>' + esc(key) + '</code>', resellerMenuKeyboard());
+    // Reseller receives the generated license key + credit breakdown (never any reseller name / identity).
+    await edit(chatId, messageId, '🔑 <code>' + esc(key) + '</code>\n\n💳 <b>Previous Credits:</b> ' + credits + '\n💸 <b>Key Cost:</b> ' + price + '\n💰 <b>Remaining Credits:</b> ' + r.credits, resellerMenuKeyboard());
   }
 
   // ---------- Reseller key credit prices (admin) ----------
@@ -1121,6 +1121,9 @@ function start(ctx) {
         clearSession(userId);
         if (!r) { await send(chatId, '❌ Reseller not found.', [[btn('🏪 Resellers', 'm:rsl')], HOME_ROW]); return true; }
         r[s.data.field] = (Number(r[s.data.field]) || 0) + amt;
+        if (!Array.isArray(r.history)) r.history = [];
+        r.history.push({ at: ctx.nowIso(), type: 'admin_' + s.data.field, field: s.data.field, amount: amt, balanceAfter: Number(r.credits) || 0 });
+        if (r.history.length > 300) r.history = r.history.slice(-300);
         saveBoard();
         const label = s.data.field === 'dayKeys' ? 'Day Keys' : s.data.field === 'hourKeys' ? 'Hour Keys' : 'Credits';
         ctx.logActivity('global', 'admin:telegram', 'reseller_board_update', r.telegramId, '+' + amt + ' ' + label);
@@ -1529,7 +1532,38 @@ function start(ctx) {
           if (!b.resellers.length) lines.push('No resellers registered yet.');
           else b.resellers.forEach((r, i) => { lines.push((i + 1) + '. ' + resellerLine(r)); });
           lines.push('', 'Total: <b>' + b.resellers.length + '</b>');
-          await edit(chatId, messageId, lines.join('\n'), [[btn('➕ Add Reseller', 'rs:add'), btn('🔄 Refresh', 'rs:list')], [btn('🏪 Resellers', 'm:rsl'), btn('🏠 Main Menu', 'home')]]);
+          const rows = b.resellers.slice(0, 12).map((r) => [btn('📜 ' + r.telegramId + ' • ' + (Number(r.credits) || 0) + ' Credits', 'rs:view:' + r.telegramId)]);
+          rows.push([btn('➕ Add Reseller', 'rs:add'), btn('🔄 Refresh', 'rs:list')]);
+          rows.push([btn('🏪 Resellers', 'm:rsl'), btn('🏠 Main Menu', 'home')]);
+          await edit(chatId, messageId, lines.join('\n'), rows);
+          return;
+        }
+        if (act === 'view') {
+          const r = findReseller(parts[2]);
+          if (!r) { await edit(chatId, messageId, '❌ Reseller not found.', [[btn('📋 List Resellers', 'rs:list')], HOME_ROW]); return; }
+          const lines = [];
+          lines.push('📜 <b>Reseller Details &amp; Credit History</b>');
+          lines.push('');
+          lines.push('🆔 Telegram ID: <code>' + esc(r.telegramId) + '</code>');
+          lines.push('💰 Credit Balance: <b>' + (Number(r.credits) || 0) + '</b>');
+          lines.push('📅 Day Keys Allowed: <b>' + (Number(r.dayKeys) || 0) + '</b> • ⏱ Hour Keys Allowed: <b>' + (Number(r.hourKeys) || 0) + '</b>');
+          lines.push('🔑 Keys Generated: <b>' + (Number(r.keysGenerated) || 0) + '</b>');
+          lines.push('');
+          const hist = Array.isArray(r.history) ? r.history.slice(-12).reverse() : [];
+          if (hist.length) {
+            lines.push('🧾 <b>Transactions:</b>');
+            hist.forEach((h) => {
+              if (h.type === 'key_generate') {
+                lines.push('• 🔑 <code>' + esc(h.key) + '</code> — ' + esc(h.duration) + ' • -' + h.credits + ' Credits • Balance: ' + h.balanceAfter + ' <i>' + esc(fmtDate(h.at)) + '</i>');
+              } else if (h.type === 'admin_dayKeys' || h.type === 'admin_hourKeys' || h.type === 'admin_credits') {
+                const lbl = h.type === 'admin_dayKeys' ? 'Day Keys' : h.type === 'admin_hourKeys' ? 'Hour Keys' : 'Credits';
+                lines.push('• ➕ +' + h.amount + ' ' + lbl + ' • Balance: ' + h.balanceAfter + ' <i>' + esc(fmtDate(h.at)) + '</i>');
+              } else {
+                lines.push('• ' + esc(String(h.type || 'record')) + ' <i>' + esc(fmtDate(h.at)) + '</i>');
+              }
+            });
+          } else lines.push('No transactions yet.');
+          await edit(chatId, messageId, lines.join('\n').slice(0, 4096), [[btn('🔄 Refresh', 'rs:view:' + r.telegramId), btn('📋 List Resellers', 'rs:list')], [btn('🏪 Resellers', 'm:rsl'), btn('🏠 Main Menu', 'home')]]);
           return;
         }
         if (act === 'day' || act === 'hour' || act === 'credit') {
