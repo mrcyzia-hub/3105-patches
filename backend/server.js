@@ -532,7 +532,7 @@ async function handle(req, res, url) {
     db.sessions.push({ token, key: record.key, deviceId: record.deviceId || '', expiresAt: record.expiresAt, edition, createdAt: nowIso() });
     db.sessions = db.sessions.filter((s) => new Date(s.expiresAt).getTime() > Date.now());
     saveDb();
-    return sendJson(res, 200, { ok: true, edition, token, key: record.key, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
+    return sendJson(res, 200, { ok: true, edition, token, key: record.key, activatedAt: record.activatedAt, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
   }
 
   if (pathname === '/api/v1/licenses/verify' && method === 'POST') {
@@ -552,7 +552,7 @@ async function handle(req, res, url) {
     record.lastUsedAt = nowIso();
     session.expiresAt = record.expiresAt;
     saveDb();
-    return sendJson(res, 200, { ok: true, edition, key: record.key, expiresAt: record.expiresAt, universal: true });
+    return sendJson(res, 200, { ok: true, edition, key: record.key, activatedAt: record.activatedAt, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
   }
 
   // ------------------------- Reseller dashboard API (per edition) -------------------------
