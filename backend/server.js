@@ -332,9 +332,10 @@ function publicKey(k) {
   };
 }
 function generateKey() {
+  // Fully random license key: 4 random groups of 4 characters, no brand prefix.
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const part = () => Array.from({ length: 4 }, () => alphabet[crypto.randomInt(alphabet.length)]).join('');
-  return `MRCY-${part()}-${part()}-${part()}`;
+  return `${part()}-${part()}-${part()}-${part()}`;
 }
 function requireAdmin(req, res) {
   const auth = req.headers['authorization'] || '';

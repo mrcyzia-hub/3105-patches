@@ -968,7 +968,8 @@ function start(ctx) {
     if (s.flow === 'gen') {
       if (s.step === 'custom_name') {
         const custom = String(ctx.normalizeKey(text) || '').trim();
-        if (!/^[A-Z0-9][A-Z0-9._-]{3,39}$/.test(custom)) return bad('Send a valid key name (4–40 chars: letters, numbers, . _ - only).\nExample: <code>MRCY-VIP-2026</code>');
+        if (!/^[A-Z0-9][A-Z0-9._-]{3,39}$/.test(custom)) return bad('Send a valid key name (4–40 chars: letters, numbers, . _ - only).\nExample: <code>VIP-2026-KEY</code>');
+        if (/MRCY|MERCY/i.test(custom)) return bad('Key name must not contain MRCY or MERCY branding. Send a completely random key name:');
         if (db.keys.some((k) => k.key === custom)) return bad('This key name already exists. Send a different name.');
         d.customName = custom;
         await send(chatId, genAskText(custom), genDurationKeyboard(true));
@@ -1220,7 +1221,7 @@ function start(ctx) {
         }
         if (parts[1] === 'name') {
           setSession(userId, 'gen', 'custom_name', {});
-          await edit(chatId, messageId, '✏️ <b>Custom Name Key</b>\n\nSend the custom key name (4–40 chars: letters, numbers, . _ -).\nExample: <code>MRCY-VIP-2026</code>', [CANCEL_ROW]);
+          await edit(chatId, messageId, '✏️ <b>Custom Name Key</b>\n\nSend the custom key name (4–40 chars: letters, numbers, . _ -).\nExample: <code>VIP-2026-KEY</code>\n<i>No MRCY / MERCY branding allowed.</i>', [CANCEL_ROW]);
           return;
         }
         if (parts[1] === 'dur') {
