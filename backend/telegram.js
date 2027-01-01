@@ -770,6 +770,107 @@ function start(ctx) {
     return loadBoard().resellers.find((r) => String(r.telegramId) === String(tgId)) || null;
   }
 
+  // ---------- Limited Key Timing Access (timing-only account) ----------
+  function timingKeyText(k) {
+    const st = keyDisplayStatus(k);
+    const lines = [];
+    lines.push('⏱ <b>KEY TIMING MANAGEMENT</b>');
+    lines.push('');
+    lines.push('🔐 <b>Key:</b> <code>' + esc(k.key) + '</code>');
+    lines.push('📌 <b>Status:</b> ' + st.icon + ' <b>' + st.label + '</b>');
+    lines.push('⏳ <b>Key Duration:</b> ' + esc(fmtDuration(ctx.durationSecondsFor(k))));
+    let remaining = 'Not activated yet';
+    if (k.expiresAt && k.activatedAt) {
+      const left = new Date(k.expiresAt).getTime() - Date.now();
+      remaining = left > 0 ? fmtDuration(left / 1000) : 'Expired';
+    } else if (ctx.computeKeyStatus(k) === 'expired') remaining = 'Expired';
+    lines.push('⌛ <b>Remaining Time:</b> ' + remaining);
+    lines.push('📅 <b>Expiry Date:</b> ' + (k.expiresAt ? esc(fmtDate(k.expiresAt)) : '<i>Activates on first use</i>'));
+    lines.push('');
+    lines.push('<i>Limited access: key timing only (extend / reduce / pause / resume).</i>');
+    return lines.join('\n');
+  }
+  function timingKeyKeyboard(k) {
+    const key = k.key;
+    const paused = k.status === 'disabled';
+    const toggleBtn = paused
+      ? btn('▶️ Resume Key Timing', 'tm:resume:' + key)
+      : btn('⏸ Pause Key Timing', 'tm:pause:' + key);
+    return [
+      [btn('➕ Extend Key Duration', 'tm:ext:' + key), btn('➖ Reduce Key Duration', 'tm:red:' + key)],
+      [toggleBtn],
+      [btn('🔍 Search Another Key', 'tm:search')]
+    ];
+  }
+  async function showTimingKey(chatId, messageId, k, prefix) {
+    const text = (prefix ? prefix + '\n\n' : '') + timingKeyText(k);
+    const kb = timingKeyKeyboard(k);
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  function timingHomeText() {
+    return '⏱ <b>KEY TIMING ACCESS</b>\n\nYour account has limited access — key timing management only:\n➕ Extend Key Duration\n➖ Reduce Key Duration\n⏸ Pause Key Timing\n▶️ Resume Key Timing\n\nTap 🔍 Search Key and send the license key.';
+  }
+  async function showTimingHome(chatId, messageId, prefix) {
+    const text = (prefix ? prefix + '\n\n' : '') + timingHomeText();
+    const kb = [[btn('🔍 Search Key', 'tm:search')]];
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  async function handleTimingCallback(chatId, messageId, userId, parts, data) {
+    if (data === 'tm:home') { clearSession(userId); await showTimingHome(chatId, messageId); return; }
+    if (data === 'tm:search') {
+      setSession(userId, 'tm_search', '', {});
+      await edit(chatId, messageId, '🔍 <b>Search Key</b>\n\nSend the license key you want to manage:', [[btn('✖ Cancel', 'tm:home')]]);
+      return;
+    }
+    if (parts[0] === 'tmu') {
+      const unit = parts[parts.length - 1];
+      const uact = parts[parts.length - 2];
+      const ukey = parts.slice(1, -2).join(':');
+      const unitMap = { min: ['minutes', 60], hour: ['hours', 3600], day: ['days', 86400], week: ['weeks', 604800], month: ['months', 2592000] };
+      const u = unitMap[unit] || ['days', 86400];
+      setSession(userId, 'tm_amount', '', { key: ukey, action: uact === 'red' ? 'reduce' : 'extend', unit: u[0] });
+      await edit(chatId, messageId, (uact === 'red' ? '➖ Reduce Key Duration' : '➕ Extend Key Duration') + ' — <code>' + esc(ctx.normalizeKey(ukey)) + '</code>\n\nBy how many <b>' + u[0] + '</b>? Send a number:', [[btn('✖ Cancel', 'tm:home')]]);
+      return;
+    }
+    const act = parts[1];
+    const key = parts.slice(2).join(':');
+    if (act === 'key') {
+      const k = findKey(key);
+      if (!k) { await showTimingHome(chatId, messageId, '❌ Key not found.'); return; }
+      await showTimingKey(chatId, messageId, k);
+      return;
+    }
+    if (act === 'pause' || act === 'resume') {
+      const k = findKey(key);
+      if (!k) { await showTimingHome(chatId, messageId, '❌ Key not found.'); return; }
+      if (act === 'pause') {
+        k.status = 'disabled';
+        ctx.logKeyUsage(k, 'paused', 'Key timing paused via Telegram (limited timing access)', 'admin:telegram');
+        ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_pause', k.key, 'Paused via limited key-timing access');
+        ctx.saveDb();
+        await showTimingKey(chatId, messageId, k, '⏸ <b>Key timing paused</b> — key access is suspended.');
+      } else {
+        k.status = 'active';
+        ctx.logKeyUsage(k, 'resumed', 'Key timing resumed via Telegram (limited timing access)', 'admin:telegram');
+        ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_resume', k.key, 'Resumed via limited key-timing access');
+        ctx.saveDb();
+        await showTimingKey(chatId, messageId, k, '▶️ <b>Key timing resumed</b> — key access is restored.');
+      }
+      return;
+    }
+    if (act === 'ext' || act === 'red') {
+      const k = findKey(key);
+      if (!k) { await showTimingHome(chatId, messageId, '❌ Key not found.'); return; }
+      await edit(chatId, messageId, (act === 'ext' ? '➕ <b>Extend Key Duration</b>' : '➖ <b>Reduce Key Duration</b>') + ' — <code>' + esc(k.key) + '</code>\n\nChoose unit:', [
+        [btn('Minutes', 'tmu:' + key + ':' + act + ':min'), btn('Hours', 'tmu:' + key + ':' + act + ':hour')],
+        [btn('Days', 'tmu:' + key + ':' + act + ':day'), btn('Weeks', 'tmu:' + key + ':' + act + ':week'), btn('Months', 'tmu:' + key + ':' + act + ':month')],
+        [btn('◀ Back', 'tm:key:' + key)]
+      ]);
+      return;
+    }
+    await showTimingHome(chatId, messageId);
+  }
+
   // ---------- Reseller Telegram interface (durations only) ----------
   function resellerPrice(code) {
     const b = loadBoard();
@@ -900,6 +1001,18 @@ function start(ctx) {
     if (!isAdmin(userId)) {
       const r = findReseller(userId);
       if (r) {
+        if (r.timingManager === true) {
+          // Limited account: ONLY key timing management (extend / reduce / pause / resume).
+          if (msg.document) { await send(chatId, '📎 File actions are not available for this account.', [[btn('🔍 Search Key', 'tm:search')]]); return; }
+          const ts = getSession(userId);
+          if (ts && (ts.flow === 'tm_search' || ts.flow === 'tm_amount')) {
+            touch(userId);
+            if (await handleSessionInput(ts, chatId, userId, raw)) return;
+          }
+          clearSession(userId);
+          await showTimingHome(chatId, null);
+          return;
+        }
         // Reseller account: ONLY the duration/key generation interface is available.
         clearSession(userId);
         if (msg.document) { await send(chatId, 'Use the duration buttons to generate a key.', resellerMenuKeyboard()); return; }
@@ -1017,6 +1130,31 @@ function start(ctx) {
     const d = s.data;
     const db = ctx.getDb();
     const bad = async (msg) => { await send(chatId, msg, [CANCEL_ROW]); return true; };
+
+    // ----- Limited key timing access: key search -----
+    if (s.flow === 'tm_search') {
+      const rawKey = String(text).trim();
+      const k = findKey(rawKey);
+      clearSession(userId);
+      if (!k) {
+        setSession(userId, 'tm_search', '', {});
+        await send(chatId, '❌ <b>Key Not Found</b>\n\nNo key matches <code>' + esc(ctx.normalizeKey(rawKey) || rawKey) + '</code>. Send the key again or cancel.', [[btn('✖ Cancel', 'tm:home')]]);
+        return true;
+      }
+      await send(chatId, timingKeyText(k), timingKeyKeyboard(k));
+      return true;
+    }
+    if (s.flow === 'tm_amount') {
+      const amt = parseInt(text, 10);
+      if (!Number.isFinite(amt) || amt <= 0 || amt > 100000) { await send(chatId, 'Enter a valid positive number.', [[btn('✖ Cancel', 'tm:home')]]); return true; }
+      const k = findKey(d.key);
+      clearSession(userId);
+      if (!k) { await send(chatId, '❌ Key Not Found.', [[btn('🔍 Search Key', 'tm:search')]]); return true; }
+      const err = performKeyDuration(k, d.action, amt, d.unit);
+      if (err) { await send(chatId, '⚠️ ' + esc(err), [[btn('🔍 Search Key', 'tm:search')]]); return true; }
+      await send(chatId, '✅ <b>Key ' + (d.action === 'reduce' ? 'duration reduced' : 'duration extended') + '</b> by ' + amt + ' ' + esc(d.unit) + '.\n\n' + timingKeyText(k), timingKeyKeyboard(k));
+      return true;
+    }
 
     // ----- Manage Keys: search -----
     if (s.flow === 'key_search') {
@@ -1261,6 +1399,19 @@ function start(ctx) {
     if (!isAdmin(userId)) {
       const r = findReseller(userId);
       if (r) {
+        if (r.timingManager === true) {
+          const timingFlow = parts[0] === 'tm' || parts[0] === 'tmu';
+          if (!timingFlow) {
+            clearSession(userId);
+            await answer(q.id, 'Key timing access only');
+            await showTimingHome(chatId, messageId);
+            return;
+          }
+          await answer(q.id, '');
+          try { await handleTimingCallback(chatId, messageId, userId, parts, data); }
+          catch (e) { await send(chatId, '⚠️ Error: ' + esc(e.message || 'unknown')); }
+          return;
+        }
         if (parts[0] === 'rsgen') {
           await answer(q.id, '');
           try { await handleResellerGenerate(chatId, messageId, userId, parts[1]); }
