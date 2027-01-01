@@ -62,6 +62,8 @@ function start(ctx) {
     if (!b.maintenance) b.maintenance = { enabled: false, message: DEFAULT_MAINT_MSG };
     if (!b.maintenance.message) b.maintenance.message = DEFAULT_MAINT_MSG;
     if (!Array.isArray(b.resellers)) b.resellers = [];
+    if (!b.keyPrices || typeof b.keyPrices !== 'object') b.keyPrices = {};
+    for (const d of RESELLER_DURATIONS) if (typeof b.keyPrices[d.code] !== 'number') b.keyPrices[d.code] = d.defaultPrice;
     if (!b.createdAt) b.createdAt = ctx.nowIso();
     boardCache = b;
     return boardCache;
@@ -219,6 +221,14 @@ function start(ctx) {
     { id: 'extras', title: 'Extras', icon: '⚡' }
   ];
   function catMeta(sec) { return CATEGORIES.find((c) => c.id === sec) || { id: sec, title: sec, icon: '📦' }; }
+  // Reseller key durations and default credit prices (editable from the Admin Board).
+  const RESELLER_DURATIONS = [
+    { code: '1d', label: '1 Day', days: 1, defaultPrice: 2 },
+    { code: '3d', label: '3 Days', days: 3, defaultPrice: 5 },
+    { code: '7d', label: '7 Days', days: 7, defaultPrice: 8 },
+    { code: '15d', label: '15 Days', days: 15, defaultPrice: 15 },
+    { code: '30d', label: '30 Days', days: 30, defaultPrice: 20 }
+  ];
   function catDefaultIcon(sec) { return sec === 'skin' ? 'tshirt.fill' : sec === 'hologram' ? 'cube.transparent' : 'square.grid.2x2.fill'; }
   function fmtDate(iso) {
     if (!iso) return '—';
@@ -669,12 +679,107 @@ function start(ctx) {
       [btn('➕ Add Reseller', 'rs:add'), btn('📋 List Resellers', 'rs:list')],
       [btn('📅 Add Day Keys', 'rs:day'), btn('⏱ Add Hour Keys', 'rs:hour')],
       [btn('💰 Add Credits', 'rs:credit'), btn('🗑 Remove Reseller', 'rs:rm')],
-      [btn('🧪 Test Reseller View', 'rs:test'), btn('◀ Back to Admin', 'home')]
+      [btn('💳 Key Credit Prices', 'rs:prices'), btn('🧪 Test Reseller View', 'rs:test')],
+      [btn('◀ Back to Admin', 'home')]
     ];
     if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
   }
   function findReseller(tgId) {
     return loadBoard().resellers.find((r) => String(r.telegramId) === String(tgId)) || null;
+  }
+
+  // ---------- Reseller Telegram interface (durations only) ----------
+  function resellerPrice(code) {
+    const b = loadBoard();
+    return Number(b.keyPrices && b.keyPrices[code]) || 0;
+  }
+  function resellerMenuText(r) {
+    const lines = [];
+    lines.push('🏪 <b>MRCY EXTERNAL — RESELLER PANEL</b>');
+    lines.push('');
+    lines.push('🆔 Reseller ID: <code>' + esc(r.telegramId) + '</code>');
+    lines.push('💰 Available Credits: <b>' + (Number(r.credits) || 0) + '</b>');
+    lines.push('');
+    lines.push('Select a key duration to generate your key:');
+    return lines.join('\n');
+  }
+  function resellerMenuKeyboard() {
+    const rows = [];
+    for (let i = 0; i < RESELLER_DURATIONS.length; i += 2) {
+      rows.push(RESELLER_DURATIONS.slice(i, i + 2).map((d) => btn('📅 ' + d.label + ' — ' + resellerPrice(d.code) + ' Credits', 'rsgen:' + d.code)));
+    }
+    return rows;
+  }
+  async function showResellerPanel(chatId, messageId, r) {
+    const text = resellerMenuText(r);
+    const kb = resellerMenuKeyboard();
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  async function handleResellerGenerate(chatId, messageId, userId, code) {
+    const r = findReseller(userId);
+    if (!r) { await edit(chatId, messageId, '🔒 Unauthorized.', null); return; }
+    const dur = RESELLER_DURATIONS.find((x) => x.code === code);
+    if (!dur) { await showResellerPanel(chatId, messageId, r); return; }
+    const price = resellerPrice(code);
+    const credits = Number(r.credits) || 0;
+    if (credits < price) {
+      await edit(chatId, messageId, '❌ <b>Insufficient Credits</b>\n\nRequired: <b>' + price + ' Credits</b> (' + dur.label + ')\nAvailable: <b>' + credits + ' Credits</b>\n\nPlease top up your credits to generate keys.', resellerMenuKeyboard());
+      return;
+    }
+    const db = ctx.getDb();
+    const totalSec = dur.days * 86400;
+    let key = ctx.generateKey();
+    while (db.keys.some((k) => k.key === key)) key = ctx.generateKey();
+    const rec = {
+      key, status: 'active', durationDays: dur.days, durationSeconds: totalSec, durationType: null,
+      edition: '3106', origin: '3106', note: '', createdAt: ctx.nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
+      createdBy: { type: 'reseller', id: 'board:' + r.telegramId, name: 'Reseller' }, usage: []
+    };
+    // One atomic transaction: deduct credits + create key + records. Roll back everything on any failure.
+    const prevCredits = r.credits;
+    const prevGenerated = r.keysGenerated;
+    const prevHistory = Array.isArray(r.history) ? r.history.slice() : null;
+    try {
+      db.keys.push(rec);
+      r.credits = credits - price;
+      r.keysGenerated = (Number(r.keysGenerated) || 0) + 1;
+      if (!Array.isArray(r.history)) r.history = [];
+      r.history.push({ at: ctx.nowIso(), type: 'key_generate', key, duration: dur.label, days: dur.days, credits: price, balanceAfter: r.credits });
+      if (r.history.length > 300) r.history = r.history.slice(-300);
+      saveBoard();
+      ctx.logKeyUsage(rec, 'created', 'Generated by reseller via Telegram (' + dur.label + ', ' + price + ' credits)', 'reseller:tg' + r.telegramId);
+      ctx.logActivity('3106', 'reseller:tg' + r.telegramId, 'key_generate', key, dur.label + ' key • -' + price + ' credits • balance ' + r.credits);
+      try {
+        if (ctx.recordTx && db.editions['3106']) ctx.recordTx(db.editions['3106'], 'board:' + r.telegramId, 'key_generate', -price, r.credits, dur.label + ' key generated from Telegram reseller bot', 'reseller:tg' + r.telegramId);
+      } catch (e) {}
+      ctx.saveDb();
+    } catch (err) {
+      // Roll back: no credits deducted, no key stored, nothing recorded.
+      const idx = db.keys.indexOf(rec);
+      if (idx >= 0) db.keys.splice(idx, 1);
+      r.credits = prevCredits;
+      r.keysGenerated = prevGenerated;
+      if (prevHistory) r.history = prevHistory;
+      try { saveBoard(); } catch (e) {}
+      try { ctx.saveDb(); } catch (e) {}
+      await edit(chatId, messageId, '⚠️ <b>Generation failed</b> — no credits were deducted. Please try again.', resellerMenuKeyboard());
+      return;
+    }
+    // Reseller receives ONLY the generated key (normal format, no reseller name).
+    await edit(chatId, messageId, '🔑 <code>' + esc(key) + '</code>', resellerMenuKeyboard());
+  }
+
+  // ---------- Reseller key credit prices (admin) ----------
+  async function showResellerPrices(chatId, messageId, prefix) {
+    const lines = [(prefix ? prefix + '\n\n' : '') + '💳 <b>Reseller Key Credit Prices</b>', '', 'Tap a duration to change how many credits a reseller pays for that key:', ''];
+    RESELLER_DURATIONS.forEach((d) => lines.push('📅 <b>' + d.label + '</b> — ' + resellerPrice(d.code) + ' Credits'));
+    const rows = [];
+    for (let i = 0; i < RESELLER_DURATIONS.length; i += 2) {
+      rows.push(RESELLER_DURATIONS.slice(i, i + 2).map((d) => btn('✏️ ' + d.label + ' — ' + resellerPrice(d.code) + ' Credits', 'rspr:' + d.code)));
+    }
+    rows.push([btn('◀ Back to Resellers', 'm:rsl'), btn('🏠 Main Menu', 'home')]);
+    const text = lines.join('\n');
+    if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
   }
 
   // ---------- Update handlers ----------
@@ -711,6 +816,14 @@ function start(ctx) {
       return;
     }
     if (!isAdmin(userId)) {
+      const r = findReseller(userId);
+      if (r) {
+        // Reseller account: ONLY the duration/key generation interface is available.
+        clearSession(userId);
+        if (msg.document) { await send(chatId, 'Use the duration buttons to generate a key.', resellerMenuKeyboard()); return; }
+        await showResellerPanel(chatId, null, r);
+        return;
+      }
       if (command === '/start' || command === '/help' || command === '/menu' || command) await send(chatId, unauthText());
       return;
     }
@@ -1027,6 +1140,22 @@ function start(ctx) {
       }
       return false;
     }
+
+    // ----- Reseller key credit price -----
+    if (s.flow === 'rs_price') {
+      const n = parseInt(text, 10);
+      if (!Number.isFinite(n) || n < 0 || n > 100000) return bad('Enter a valid price between 0 and 100000.');
+      const dur = RESELLER_DURATIONS.find((x) => x.code === d.code);
+      if (!dur) { clearSession(userId); return bad('Session expired. Open 💳 Key Credit Prices again.'); }
+      const b = loadBoard();
+      b.keyPrices[dur.code] = n;
+      saveBoard();
+      ctx.logActivity('global', 'admin:telegram', 'reseller_price', dur.label, 'Credit price set to ' + n);
+      ctx.saveDb();
+      clearSession(userId);
+      await showResellerPrices(chatId, null, '✅ <b>Price updated</b> — ' + dur.label + ' = ' + n + ' Credits');
+      return true;
+    }
     return false;
   }
 
@@ -1041,8 +1170,26 @@ function start(ctx) {
     const parts = data.split(':');
 
     if (data === 'noop') { await answer(q.id, ''); return; }
+    // Reseller interface: only duration → key generation is allowed.
+    if (!isAdmin(userId)) {
+      const r = findReseller(userId);
+      if (r) {
+        if (parts[0] === 'rsgen') {
+          await answer(q.id, '');
+          try { await handleResellerGenerate(chatId, messageId, userId, parts[1]); }
+          catch (e) { await send(chatId, '⚠️ Error: ' + esc(e.message || 'unknown')); }
+        } else {
+          clearSession(userId);
+          await answer(q.id, 'Reseller access only');
+          await send(chatId, resellerMenuText(r), resellerMenuKeyboard());
+        }
+        return;
+      }
+      await answer(q.id, 'Unauthorized');
+      await send(chatId, unauthText());
+      return;
+    }
     if (data === 'c:cancel') { clearSession(userId); await answer(q.id, 'Cancelled'); await showHome(chatId, messageId); return; }
-    if (!isAdmin(userId)) { await answer(q.id, 'Unauthorized'); await send(chatId, unauthText()); return; }
     await answer(q.id, '');
 
     try {
@@ -1359,6 +1506,15 @@ function start(ctx) {
         return;
       }
 
+      // ----- Reseller key credit prices -----
+      if (parts[0] === 'rspr') {
+        const dur = RESELLER_DURATIONS.find((x) => x.code === parts[1]);
+        if (!dur) { await edit(chatId, messageId, 'Session expired.', [[btn('💳 Key Credit Prices', 'rs:prices')], HOME_ROW]); return; }
+        setSession(userId, 'rs_price', '', { code: dur.code });
+        await edit(chatId, messageId, '💳 <b>Key Credit Price</b> — ' + dur.label + '\n\nCurrent: <b>' + resellerPrice(dur.code) + ' Credits</b>\n\nSend the new credit price (0–100000):', [CANCEL_ROW]);
+        return;
+      }
+
       // ----- Resellers -----
       if (parts[0] === 'rs') {
         const act = parts[1];
@@ -1401,6 +1557,7 @@ function start(ctx) {
           await edit(chatId, messageId, '🗑 <b>Reseller removed</b>' + (r ? '\n\n<code>' + esc(r.telegramId) + '</code> was removed from the board database.' : ''), [[btn('🏪 Resellers', 'm:rsl')], HOME_ROW]);
           return;
         }
+        if (act === 'prices') { clearSession(userId); await showResellerPrices(chatId, messageId); return; }
         if (act === 'test') {
           const b = loadBoard();
           const lines = ['🧪 <b>Test Reseller View</b> (preview only)', '', 'This is what a reseller dashboard looks like in the board:', '', '🏪 <b>MRCY Reseller Panel</b>', '👤 Reseller: <i>Reseller Name</i>', '💰 Credits: <b>' + (b.resellers.length ? b.resellers[0].credits || 0 : 0) + '</b>', '📅 Day Keys Limit: <b>' + (b.resellers.length ? b.resellers[0].dayKeys || 0 : 0) + '</b>', '⏱ Hour Keys Limit: <b>' + (b.resellers.length ? b.resellers[0].hourKeys || 0 : 0) + '</b>', '', 'Reseller actions: 🔑 Generate Key • 🗝 My Keys • 💰 Balance • 🏠 Back', '', 'Registered resellers: <b>' + b.resellers.length + '</b>'];
