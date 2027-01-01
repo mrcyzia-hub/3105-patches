@@ -555,6 +555,25 @@ async function handle(req, res, url) {
     return sendJson(res, 200, { ok: true, edition, key: record.key, activatedAt: record.activatedAt, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
   }
 
+  // App Logout: ends the active key session for this device and clears the device binding.
+  // Activation date/expiry are kept so the key can be re-activated later without losing time.
+  if (pathname === '/api/v1/licenses/logout' && method === 'POST') {
+    const body = await readJson(req);
+    const token = String(body.token || '');
+    const deviceId = String(body.deviceId || '').trim();
+    const session = token ? db.sessions.find((s) => s.token === token) : null;
+    const record = session ? db.keys.find((k) => k.key === session.key) : null;
+    if (session && record) {
+      db.sessions = db.sessions.filter((s) => s.key !== record.key);
+      if (!deviceId || !record.deviceId || record.deviceId === deviceId) record.deviceId = null;
+      record.lastUsedAt = nowIso();
+      logKeyUsage(record, 'logout', 'Logged out from ' + edition + ' app' + (deviceId ? (' • device ' + deviceId.slice(0, 12)) : ''), 'app:' + edition);
+      logActivity(edition, 'app:' + edition, 'key_logout', record.key, 'Logged out — active session cleared');
+      saveDb();
+    }
+    return sendJson(res, 200, { ok: true, edition, loggedOut: !!(session && record) });
+  }
+
   // ------------------------- Reseller dashboard API (per edition) -------------------------
   if (pathname === '/api/reseller/login' && method === 'POST') {
     const body = await readJson(req);
