@@ -40,6 +40,23 @@ const PORT = parseInt(process.env.PORT || '8787', 10);
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'mrcy-admin';
 const DATA_DIR = process.env.MRCY_DATA_DIR ? path.resolve(process.env.MRCY_DATA_DIR) : path.join(__dirname, 'data');
 const FILES_DIR = path.join(DATA_DIR, 'files');
+// Telegram Admin Board independent storage (never mixed with the dashboard DB).
+const BOARD_FILE = path.join(DATA_DIR, 'tgboard.json');
+const DEFAULT_CHANNEL_LINK = 'https://whatsapp.com/channel/0029Vb9DUCQ3bbV7Vnf1j21a';
+function readBoard() {
+  try { return JSON.parse(fs.readFileSync(BOARD_FILE, 'utf8')) || {}; } catch (e) { return {}; }
+}
+function activeMaintenance() {
+  const b = readBoard();
+  if (b && b.maintenance && b.maintenance.enabled) {
+    return { enabled: true, message: String(b.maintenance.message || 'MRCY External is under maintenance. Please try again shortly.') };
+  }
+  return { enabled: false, message: '' };
+}
+function boardChannelLink() {
+  const b = readBoard();
+  return String((b && b.channelLink) || DEFAULT_CHANNEL_LINK);
+}
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const GAMES = ['normal', 'max'];
@@ -440,6 +457,12 @@ async function handle(req, res, url) {
     return sendJson(res, 200, publicContent(ed));
   }
 
+  // Public remote config for the External app (managed from the Telegram Admin Board).
+  if (pathname === '/api/v1/config' && method === 'GET') {
+    const mt = activeMaintenance();
+    return sendJson(res, 200, { ok: true, channelLink: boardChannelLink(), maintenance: mt });
+  }
+
   if (pathname === '/api/v1/ipas' && method === 'GET') {
     const out = {};
     for (const g of GAMES) {
@@ -505,6 +528,8 @@ async function handle(req, res, url) {
 
   // ------------------------- Universal license activation / verification -------------------------
   if (pathname === '/api/v1/licenses/activate' && method === 'POST') {
+    const mt = activeMaintenance();
+    if (mt.enabled) return sendJson(res, 503, { error: mt.message, maintenance: true });
     const body = await readJson(req);
     const key = normalizeKey(body.key);
     const deviceId = String(body.deviceId || '').trim();
@@ -536,6 +561,8 @@ async function handle(req, res, url) {
   }
 
   if (pathname === '/api/v1/licenses/verify' && method === 'POST') {
+    const mt = activeMaintenance();
+    if (mt.enabled) return sendJson(res, 503, { error: mt.message, maintenance: true });
     const body = await readJson(req);
     const token = String(body.token || '');
     const deviceId = String(body.deviceId || '').trim();

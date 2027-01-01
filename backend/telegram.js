@@ -1,25 +1,23 @@
 /*
- * MRCY / Demon External — Telegram Admin Bot (zero dependencies)
+ * MRCY External — Telegram Admin Board (zero dependencies)
  *
- * Full admin control through Telegram:
- *   - Secure pairing: /auth <ADMIN_PASSWORD> binds the Telegram user as admin
- *   - Universal keys: generate, list/filter, details, history, extend, reduce,
- *     change expiry, enable/disable, reset device, delete
- *   - Users & Devices: activated keys, device binding, duration, permissions
- *   - Resellers: create/edit, credits +/-, durations, batch/key limits,
- *     reset password, suspend/activate, activity, delete
- *   - Content: per panel (3105/3106) game/section features, visibility toggle,
- *     delete, add feature (.3105/.3106 upload)
- *   - IPAs & app updates: upload IPA (document or URL), delete, update settings
- *   - Pricing per panel, Activity log, Admin management
+ * Independent VIP Admin Board with its own storage (/opt/mrcy-backend/data/tgboard.json).
+ * The web dashboard / existing dashboard database stays untouched.
  *
- * Secrets are NEVER stored in this file: the bot token is read from the
- * TELEGRAM_BOT_TOKEN environment variable (or /opt/mrcy-backend/.env).
+ * Main dashboard buttons:
+ *   Generate Keys | Manage Keys | Manage Slots | Edit Option Names
+ *   Download Slot Files | Channel Link | Maintenance Mode | Resellers
+ *
+ * Key and slot actions work on the real backend (universal keys + 3105/3106 content),
+ * so changes are immediately visible in the External apps.
+ *
+ * Secrets are NEVER stored in this file: the bot token comes from TELEGRAM_BOT_TOKEN.
  */
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 
 function start(ctx) {
   const TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -32,7 +30,7 @@ function start(ctx) {
   const POLL_TIMEOUT = Number(process.env.TELEGRAM_POLL_TIMEOUT || (IS_CUSTOM_API ? 0 : 25));
   const POLL_INTERVAL = Number(process.env.TELEGRAM_POLL_INTERVAL || (IS_CUSTOM_API ? 300 : 800));
   const envAdmins = String(process.env.TELEGRAM_ADMIN_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
-  const sessions = new Map(); // userId -> { flow, step, data, expires }
+  const sessions = new Map();
   let offset = 0;
   let running = false;
   let botUsername = '';
@@ -40,11 +38,49 @@ function start(ctx) {
   const esc = ctx.esc;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  // ---------- Board storage (independent from the dashboard database) ----------
+  const DATA_DIR = path.dirname(ctx.FILES_DIR);
+  const BOARD_FILE = path.join(DATA_DIR, 'tgboard.json');
+  const BANNER_PATH = path.join(__dirname, 'public', 'mrcy-bot-banner.png');
+  const DEFAULT_CHANNEL = 'https://whatsapp.com/channel/0029Vb9DUCQ3bbV7Vnf1j21a';
+  const DEFAULT_MAINT_MSG = 'MRCY External is under maintenance. Please try again shortly.';
+  let boardCache = null;
+
+  function loadBoard() {
+    if (boardCache) return boardCache;
+    let b = null;
+    try { b = JSON.parse(fs.readFileSync(BOARD_FILE, 'utf8')); } catch (e) {}
+    if (!b || typeof b !== 'object') b = {};
+    if (!Array.isArray(b.admins)) b.admins = [];
+    // One-time migration of previously paired admins (dashboard DB is only read, never changed).
+    try {
+      const db = ctx.getDb();
+      const legacy = (db.telegram && db.telegram.adminIds) || [];
+      if (!b.admins.length && legacy.length) b.admins = legacy.map(String);
+    } catch (e) {}
+    if (!b.channelLink) b.channelLink = DEFAULT_CHANNEL;
+    if (!b.maintenance) b.maintenance = { enabled: false, message: DEFAULT_MAINT_MSG };
+    if (!b.maintenance.message) b.maintenance.message = DEFAULT_MAINT_MSG;
+    if (!Array.isArray(b.resellers)) b.resellers = [];
+    if (!b.createdAt) b.createdAt = ctx.nowIso();
+    boardCache = b;
+    return boardCache;
+  }
+  function saveBoard() {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      loadBoard().updatedAt = ctx.nowIso();
+      fs.writeFileSync(BOARD_FILE, JSON.stringify(boardCache, null, 2));
+    } catch (e) {
+      console.log('[telegram] board save failed: ' + e.message);
+    }
+  }
+
   // ---------- Telegram API ----------
   function api(method, params) {
     return new Promise((resolve, reject) => {
       const body = Buffer.from(JSON.stringify(params || {}));
-      const url = new URL(`${API_BASE}/bot${TOKEN}/${method}`);
+      const url = new URL(API_BASE + '/bot' + TOKEN + '/' + method);
       const lib = url.protocol === 'http:' ? http : https;
       const req = lib.request({
         hostname: url.hostname,
@@ -76,50 +112,62 @@ function start(ctx) {
       reply_markup: keyboard ? { inline_keyboard: keyboard } : undefined
     }).catch(() => null);
     if (res && res.ok) return res;
-    // Photo/VIP card message: edit its caption instead of text.
+    // Photo card messages: edit the caption instead.
     return api('editMessageCaption', {
       chat_id: chatId, message_id: messageId, caption: String(text).slice(0, 1024),
       parse_mode: 'HTML',
       reply_markup: keyboard ? { inline_keyboard: keyboard } : undefined
     }).catch(() => null);
   }
-  const BANNER_PATH = path.join(__dirname, 'public', 'mrcy-bot-banner.png');
-  async function sendPhoto(chatId, caption, keyboard) {
-    try {
-      if (!fs.existsSync(BANNER_PATH)) return send(chatId, caption, keyboard);
-      const file = fs.readFileSync(BANNER_PATH);
-      const boundary = '----mrcyBot' + Date.now().toString(16) + Math.random().toString(16).slice(2);
-      const chunks = [];
-      const field = (name, value) => chunks.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n'));
-      field('chat_id', String(chatId));
-      field('caption', String(caption).slice(0, 1024));
-      field('parse_mode', 'HTML');
-      if (keyboard) field('reply_markup', JSON.stringify({ inline_keyboard: keyboard }));
-      chunks.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="photo"; filename="mrcy-banner.png"\r\nContent-Type: image/png\r\n\r\n'));
-      chunks.push(file);
-      chunks.push(Buffer.from('\r\n--' + boundary + '--\r\n'));
-      const body = Buffer.concat(chunks);
-      const url = new URL(API_BASE + '/bot' + TOKEN + '/sendPhoto');
-      const lib = url.protocol === 'http:' ? http : https;
-      const res = await new Promise((resolve, reject) => {
+  async function answer(id, text) { return api('answerCallbackQuery', { callback_query_id: id, text: text || '' }).catch(() => null); }
+
+  function multipartRequest(method, fields, fileField, filePath, fileName) {
+    return new Promise((resolve) => {
+      try {
+        const file = fs.readFileSync(filePath);
+        const boundary = '----mrcyBoard' + Date.now().toString(16) + Math.random().toString(16).slice(2);
+        const chunks = [];
+        for (const key of Object.keys(fields)) {
+          if (fields[key] == null) continue;
+          chunks.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="' + key + '"\r\n\r\n' + fields[key] + '\r\n'));
+        }
+        chunks.push(Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="' + fileField + '"; filename="' + String(fileName || 'file.bin').replace(/"/g, '') + '"\r\nContent-Type: application/octet-stream\r\n\r\n'));
+        chunks.push(file);
+        chunks.push(Buffer.from('\r\n--' + boundary + '--\r\n'));
+        const body = Buffer.concat(chunks);
+        const url = new URL(API_BASE + '/bot' + TOKEN + '/' + method);
+        const lib = url.protocol === 'http:' ? http : https;
         const req = lib.request({
           hostname: url.hostname, port: url.port || (url.protocol === 'http:' ? 80 : 443), path: url.pathname + url.search, method: 'POST',
           headers: { 'Content-Type': 'multipart/form-data; boundary=' + boundary, 'Content-Length': body.length }
         }, (r) => {
-          let data = ''; r.on('data', (c) => data += c); r.on('end', () => { try { resolve(JSON.parse(data)); } catch (e) { resolve({ ok: false }); } });
+          let data = '';
+          r.on('data', (c) => data += c);
+          r.on('end', () => { try { resolve(JSON.parse(data)); } catch (e) { resolve({ ok: false, description: 'bad json' }); } });
         });
-        req.setTimeout(45000, () => req.destroy(new Error('telegram timeout')));
-        req.on('error', reject);
+        req.setTimeout(60000, () => req.destroy(new Error('telegram timeout')));
+        req.on('error', () => resolve({ ok: false, description: 'network error' }));
         req.end(body);
-      });
-      if (res && res.ok) return res;
-    } catch (e) {}
+      } catch (e) {
+        resolve({ ok: false, description: e.message });
+      }
+    });
+  }
+  async function sendPhoto(chatId, caption, keyboard) {
+    if (!fs.existsSync(BANNER_PATH)) return send(chatId, caption, keyboard);
+    const fields = { chat_id: String(chatId), caption: String(caption).slice(0, 1024), parse_mode: 'HTML' };
+    if (keyboard) fields.reply_markup = JSON.stringify({ inline_keyboard: keyboard });
+    const res = await multipartRequest('sendPhoto', fields, 'photo', BANNER_PATH, 'mrcy-banner.png');
+    if (res && res.ok) return res;
     return send(chatId, caption, keyboard);
   }
-  async function answer(id, text) { return api('answerCallbackQuery', { callback_query_id: id, text: text || '' }).catch(() => null); }
+  async function sendDocument(chatId, filePath, fileName, caption) {
+    const fields = { chat_id: String(chatId), caption: String(caption || '').slice(0, 1024), parse_mode: 'HTML' };
+    return multipartRequest('sendDocument', fields, 'document', filePath, fileName || path.basename(filePath));
+  }
   function downloadToFile(filePath, dest) {
     return new Promise((resolve, reject) => {
-      const url = new URL(`${API_BASE}/file/bot${TOKEN}/${filePath}`);
+      const url = new URL(API_BASE + '/file/bot' + TOKEN + '/' + filePath);
       const lib = url.protocol === 'http:' ? http : https;
       const req = lib.get(url, (res) => {
         if (res.statusCode !== 200) { reject(new Error('file http ' + res.statusCode)); res.resume(); return; }
@@ -132,39 +180,10 @@ function start(ctx) {
       req.on('error', reject);
     });
   }
-  function downloadURLToFile(urlString, dest, maxBytes) {
-    return new Promise((resolve, reject) => {
-      let url;
-      try { url = new URL(urlString); } catch (e) { reject(new Error('Invalid URL')); return; }
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') { reject(new Error('Only http/https URLs supported')); return; }
-      const lib = url.protocol === 'http:' ? http : https;
-      const req = lib.get(url, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          downloadURLToFile(new URL(res.headers.location, url).toString(), dest, maxBytes).then(resolve, reject);
-          return;
-        }
-        if (res.statusCode !== 200) { reject(new Error('HTTP ' + res.statusCode)); res.resume(); return; }
-        let total = 0;
-        const out = fs.createWriteStream(dest);
-        res.on('data', (c) => {
-          total += c.length;
-          if (maxBytes && total > maxBytes) { req.destroy(new Error('File too large')); res.destroy(); out.destroy(); }
-        });
-        res.pipe(out);
-        out.on('finish', () => resolve(fs.statSync(dest).size));
-        out.on('error', reject);
-      });
-      req.setTimeout(180000, () => req.destroy(new Error('Download timeout')));
-      req.on('error', reject);
-    });
-  }
 
   // ---------- Auth & sessions ----------
   function admins() {
-    const db = ctx.getDb();
-    if (!db.telegram) db.telegram = { adminIds: [] };
-    const set = new Set((db.telegram.adminIds || []).map(String));
+    const set = new Set(loadBoard().admins.map(String));
     for (const id of envAdmins) set.add(String(id));
     return set;
   }
@@ -185,445 +204,275 @@ function start(ctx) {
     const s = sessions.get(String(userId));
     if (s) s.expires = Date.now() + 15 * 60000;
   }
+  function unauthText() {
+    return '🔒 <b>Unauthorized</b>\nThis is a private admin board.\nSend <code>/auth &lt;admin password&gt;</code> in this chat to pair your Telegram account.';
+  }
 
-  // ---------- Keyboards ----------
+  // ---------- Common helpers ----------
   const btn = (text, data) => ({ text, callback_data: String(data).slice(0, 64) });
   const CANCEL_ROW = [btn('✖ Cancel', 'c:cancel')];
-
+  const HOME_ROW = [btn('🏠 Main Menu', 'home')];
   const CATEGORIES = [
-    { id: 'app', title: 'App', icon: '📱' },
-    { id: 'hologram', title: 'Hologram', icon: '💠' },
-    { id: 'skin', title: 'Mod Skin', icon: '👕' },
-    { id: 'extras', title: 'Extras', icon: '🧩' }
+    { id: 'app', title: 'AimBot', icon: '🎯' },
+    { id: 'hologram', title: 'Holograms', icon: '🔮' },
+    { id: 'skin', title: 'Mode Skin', icon: '👕' },
+    { id: 'extras', title: 'Extras', icon: '⚡' }
   ];
   function catMeta(sec) { return CATEGORIES.find((c) => c.id === sec) || { id: sec, title: sec, icon: '📦' }; }
   function catDefaultIcon(sec) { return sec === 'skin' ? 'tshirt.fill' : sec === 'hologram' ? 'cube.transparent' : 'square.grid.2x2.fill'; }
-  function versionsKeyboard() {
-    return [
-      [btn('📱 3105', 'v:3105'), btn('📱 3106', 'v:3106')],
-      [btn('📊 Stats', 'menu:stats'), btn('🔑 Keys', 'keys:all:0')],
-      [btn('🔄 Refresh', 'menu:main')]
-    ];
-  }
-
-  // ---------- Formatting helpers ----------
   function fmtDate(iso) {
-    if (!iso) return '-';
+    if (!iso) return '—';
     const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return String(iso);
-    const p = (n) => String(n).padStart(2, '0');
-    return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
   }
   function fmtDuration(sec) {
-    sec = Math.round(Number(sec) || 0);
-    if (sec % 86400 === 0 && sec >= 86400) { const d = sec / 86400; return d + ' day' + (d === 1 ? '' : 's'); }
-    if (sec % 3600 === 0 && sec >= 3600) { const h = sec / 3600; return h + ' hour' + (h === 1 ? '' : 's'); }
-    if (sec % 60 === 0 && sec >= 60) return (sec / 60) + ' min';
-    return sec + ' sec';
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s < 60) return s + 's';
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    const parts = [];
+    if (d) parts.push(d + 'd');
+    if (h) parts.push(h + 'h');
+    if (m && !d) parts.push(m + 'm');
+    if (!parts.length) parts.push(Math.floor(s / 60) + 'm');
+    return parts.join(' ');
   }
   function findKey(raw) {
     const key = ctx.normalizeKey(raw);
     return ctx.getDb().keys.find((k) => k.key === key) || null;
   }
-  function statusBadge(k) {
-    const st = ctx.computeKeyStatus(k);
-    const icon = st === 'active' ? '🟢' : st === 'unused' ? '🟣' : st === 'expired' ? '🟠' : '🔴';
-    return icon + ' ' + st.toUpperCase();
-  }
-  function statsText() {
-    const db = ctx.getDb();
-    const s5 = ctx.statsSnapshot('3105');
-    const s6 = ctx.statsSnapshot('3106');
-    const k = s6.keys;
-    const lines = [];
-    lines.push('🛡 <b>DEMON EXTERNAL — CONTROL CENTER</b>');
-    lines.push('');
-    lines.push('🔑 <b>Universal Keys</b> (work on 3105 + 3106)');
-    lines.push(`• Total: <b>${k.total}</b>  • Active: <b>${k.active}</b>  • Unused: <b>${k.unused}</b>`);
-    lines.push(`• Expired: <b>${k.expired}</b>  • Disabled: <b>${k.disabled}</b>  • Expiring &lt;24h: <b>${k.expiringSoon}</b>`);
-    lines.push('');
-    for (const [label, s] of [['3105 Panel', s5], ['3106 Panel', s6]]) {
-      lines.push(`📱 <b>${label}</b>`);
-      lines.push(`• Resellers: ${s.resellers.total} (active ${s.resellers.active}, suspended ${s.resellers.suspended})`);
-      lines.push(`• Credits added: ${s.revenue.creditsAdded} • spent: ${s.revenue.creditsSpent} • remaining: ${s.revenue.creditsRemaining}`);
-      lines.push(`• Transactions: ${s.revenue.transactions}`);
-    }
-    lines.push('');
-    lines.push(`🕒 ${fmtDate(ctx.nowIso())}`);
-    return lines.join('\n');
-  }
-
-  // ---------- Stats ----------
-  async function showStats(chatId, messageId) {
-    const text = statsText();
-    const kb = [[btn('🔄 Refresh', 'menu:stats'), btn('🔑 Keys', 'menu:keys')], [btn('🏠 Main Menu', 'menu:main')]];
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-
-  // ---------- Keys list/detail ----------
-  function keyListText() {
+  function keyCounts() {
     const keys = ctx.getDb().keys;
-    const s = { total: keys.length, active: 0, unused: 0, expired: 0, disabled: 0, expiringSoon: 0 };
-    for (const k of keys) {
-      const st = ctx.computeKeyStatus(k);
-      s[st] = (s[st] || 0) + 1;
-      if (st === 'active' && k.expiresAt) {
-        const left = new Date(k.expiresAt).getTime() - Date.now();
-        if (left > 0 && left <= 86400000) s.expiringSoon++;
-      }
-    }
-    return `🔑 <b>Universal License Keys</b>\nTotal ${s.total} • 🟢 ${s.active} active • 🟣 ${s.unused} unused • 🟠 ${s.expired} expired • 🔴 ${s.disabled} disabled • ⏳ ${s.expiringSoon} expiring &lt;24h\n\nKeys generated from any panel work on both 3105 and 3106 apps.`;
+    const c = { total: keys.length, active: 0, unused: 0, expired: 0, disabled: 0 };
+    for (const k of keys) { const st = ctx.computeKeyStatus(k); c[st] = (c[st] || 0) + 1; }
+    return c;
   }
-  async function showKeys(chatId, messageId, filter, page) {
-    const keys = ctx.getDb().keys;
-    filter = filter || 'all';
-    const perPage = 8;
-    let list = keys.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    if (filter === 'expiring') {
-      list = list.filter((k) => {
-        if (ctx.computeKeyStatus(k) !== 'active' || !k.expiresAt) return false;
-        const left = new Date(k.expiresAt).getTime() - Date.now();
-        return left > 0 && left <= 86400000;
-      });
-    } else if (filter !== 'all') {
-      list = list.filter((k) => ctx.computeKeyStatus(k) === filter);
-    }
-    const pages = Math.max(1, Math.ceil(list.length / perPage));
-    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
-    const slice = list.slice(page * perPage, page * perPage + perPage);
-    const rows = [];
-    slice.forEach((k) => {
-      const st = ctx.computeKeyStatus(k);
-      const icon = st === 'active' ? '🟢' : st === 'unused' ? '🟣' : st === 'expired' ? '🟠' : '🔴';
-      rows.push([btn(`${icon} ${k.key} · ${fmtDuration(ctx.durationSecondsFor(k))}`, `key:${k.key}`)]);
-    });
-    rows.push([
-      btn((filter === 'all' ? '• ' : '') + 'All', 'keys:all:0'),
-      btn((filter === 'active' ? '• ' : '') + 'Active', 'keys:active:0'),
-      btn((filter === 'unused' ? '• ' : '') + 'Unused', 'keys:unused:0')
-    ]);
-    rows.push([
-      btn((filter === 'expired' ? '• ' : '') + 'Expired', 'keys:expired:0'),
-      btn((filter === 'disabled' ? '• ' : '') + 'Disabled', 'keys:disabled:0'),
-      btn((filter === 'expiring' ? '• ' : '') + 'Expiring', 'keys:expiring:0')
-    ]);
-    const nav = [];
-    if (page > 0) nav.push(btn('◀ Prev', `keys:${filter}:${page - 1}`));
-    nav.push(btn(`${page + 1}/${pages}`, 'noop'));
-    if (page < pages - 1) nav.push(btn('Next ▶', `keys:${filter}:${page + 1}`));
-    rows.push(nav);
-    rows.push([btn('➕ Generate Keys', 'gen:start'), btn('🔄 Refresh', `keys:${filter}:${page}`)]);
-    rows.push([btn('🏠 Main Menu', 'menu:main')]);
-    const text = keyListText() + (list.length ? `\n\nShowing ${page * perPage + 1}–${Math.min(list.length, page * perPage + perPage)} of ${list.length}` : '\n\nNo keys in this filter.');
-    if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
-  }
-  function keyDetailText(k) {
+  function keyDisplayStatus(k) {
+    if (k.status === 'disabled') return { key: 'paused', icon: '⏸', label: 'PAUSED' };
     const st = ctx.computeKeyStatus(k);
-    const lines = [];
-    lines.push(`🔑 <b>${esc(k.key)}</b>`);
-    lines.push(`${statusBadge(k)}${k.createdBy && k.createdBy.type === 'reseller' ? '  •  🏪 ' + esc(k.createdBy.name || 'reseller') : '  •  👑 Admin'}`);
-    lines.push(`⏳ Duration: <b>${esc(fmtDuration(ctx.durationSecondsFor(k)))}</b>${k.durationType ? ' (' + esc(k.durationType) + ')' : ''}`);
-    lines.push(`📅 Created: ${esc(fmtDate(k.createdAt))}`);
-    lines.push(`🔓 Activated: ${esc(fmtDate(k.activatedAt))}${k.deviceId ? '\n📱 Device: <code>' + esc(k.deviceId) + '</code>' : ''}`);
-    lines.push(`⌛ Expires: ${esc(fmtDate(k.expiresAt))}`);
-    if (k.expiresAt) {
-      const left = new Date(k.expiresAt).getTime() - Date.now();
-      lines.push(left > 0 ? `⏱ Time left: <b>${esc(fmtDuration(left / 1000))}</b>` : '⛔️ Expired');
-    }
-    if (k.note) lines.push(`📝 Note: ${esc(k.note)}`);
-    const usage = (k.usage || []).slice(-5).reverse();
-    if (usage.length) {
-      lines.push('\n📜 <b>Recent usage</b>');
-      usage.forEach((u) => lines.push(`• ${esc(u.action)} — ${esc(u.details || '')} <i>(${esc(fmtDate(u.at))})</i>`));
-    }
-    return lines.join('\n');
-  }
-  function keyDetailKeyboard(k) {
-    const st = ctx.computeKeyStatus(k);
-    const id = k.key;
-    return [
-      [btn('➕ Extend', `kx:${id}:ext`), btn('➖ Reduce', `kx:${id}:red`), btn('🗓 Expiry', `kx:${id}:exp`)],
-      [btn(st === 'disabled' ? '✅ Enable' : '🚫 Disable', `kx:${id}:${st === 'disabled' ? 'enable' : 'disable'}`), btn('🔄 Reset Device', `kxc:${id}:reset`)],
-      [btn('❌ Delete Key', `kxc:${id}:delete`)],
-      [btn('🔄 Refresh', `key:${id}`), btn('◀ Keys', 'keys:all:0'), btn('🏠 Menu', 'menu:main')]
-    ];
-  }
-  async function showKey(chatId, messageId, key) {
-    const k = findKey(key);
-    if (!k) { await answer('', 'Key not found'); return; }
-    const text = keyDetailText(k);
-    const kb = keyDetailKeyboard(k);
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-
-  // ---------- Users & devices ----------
-  async function showUsers(chatId, messageId, page) {
-    const db = ctx.getDb();
-    const perPage = 8;
-    const list = db.keys.filter((k) => k.activatedAt).sort((a, b) => String(b.lastUsedAt || b.activatedAt).localeCompare(String(a.lastUsedAt || a.activatedAt)));
-    const pages = Math.max(1, Math.ceil(list.length / perPage));
-    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
-    const slice = list.slice(page * perPage, page * perPage + perPage);
-    const rows = [];
-    slice.forEach((k) => {
-      const st = ctx.computeKeyStatus(k);
-      const icon = st === 'active' ? '🟢' : st === 'expired' ? '🟠' : st === 'disabled' ? '🔴' : '🟣';
-      rows.push([btn(`${icon} ${k.key} · ${k.deviceId ? k.deviceId.slice(0, 10) + '…' : 'no device'}`, `usr:${k.key}`)]);
-    });
-    const nav = [];
-    if (page > 0) nav.push(btn('◀ Prev', `users:${page - 1}`));
-    nav.push(btn(`${page + 1}/${pages}`, 'noop'));
-    if (page < pages - 1) nav.push(btn('Next ▶', `users:${page + 1}`));
-    rows.push(nav);
-    rows.push([btn('🔄 Refresh', `users:${page}`), btn('🏠 Main Menu', 'menu:main')]);
-    const text = `👥 <b>Users &amp; Devices</b>\nActivated keys with device binding, access duration and permissions. Total activated: <b>${list.length}</b>${list.length ? '' : '\n\nNo activated users yet.'}`;
-    if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
-  }
-
-  // ---------- Resellers ----------
-  function resellerSummary(r) {
-    return `🏪 <b>${esc(r.name || r.username)}</b> <code>@${esc(r.username)}</code>\n` +
-      `${(r.status || 'active') === 'active' ? '🟢 ACTIVE' : '🔴 SUSPENDED'}\n` +
-      `💰 Credits: <b>${r.credits || 0}</b> (used ${r.usedCredits || 0})\n` +
-      `🔑 Keys generated: ${r.keysGenerated || 0}${Number(r.maxKeys) > 0 ? ' / limit ' + r.maxKeys : ' / no limit'}\n` +
-      `📦 Max per batch: ${r.batchLimit || 10}\n` +
-      `⏳ Allowed durations: ${esc((r.allowedDurations || []).join(', ') || '-')}\n` +
-      `📝 Note: ${esc(r.note || '-')}\n` +
-      `📅 Created: ${esc(fmtDate(r.createdAt))}`;
-  }
-  async function showResellersPanel(chatId, messageId) {
-    const kb = [
-      [btn('📱 3105 Panel', 'rs:panel:3105')],
-      [btn('📱 3106 Panel', 'rs:panel:3106')],
-      [btn('🏠 Main Menu', 'menu:main')]
-    ];
-    const text = '🏪 <b>Resellers</b>\nChoose the dashboard panel:';
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  async function showResellersList(chatId, messageId, ed, page) {
-    const e = ctx.getDb().editions[ed];
-    const perPage = 6;
-    const list = e.resellers;
-    const pages = Math.max(1, Math.ceil(list.length / perPage));
-    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
-    const slice = list.slice(page * perPage, page * perPage + perPage);
-    const rows = [];
-    slice.forEach((r) => rows.push([btn(`${(r.status || 'active') === 'active' ? '🟢' : '🔴'} ${r.name || r.username} (@${r.username}) · ${r.credits || 0} cr`, `rs:${ed}:${r.id}`)]));
-    const nav = [];
-    if (page > 0) nav.push(btn('◀ Prev', `rsl:${ed}:${page - 1}`));
-    nav.push(btn(`${page + 1}/${pages}`, 'noop'));
-    if (page < pages - 1) nav.push(btn('Next ▶', `rsl:${ed}:${page + 1}`));
-    rows.push(nav);
-    rows.push([btn('➕ New Reseller', `rsnew:${ed}`), btn('🔄 Refresh', `rsl:${ed}:${page}`)]);
-    rows.push([btn('◀ Panels', 'menu:resellers'), btn('🏠 Menu', 'menu:main')]);
-    const text = `🏪 <b>Resellers — ${ed} Panel</b>\nTotal: ${list.length} accounts${list.length ? '' : '\n\nNo resellers yet. Tap ➕ New Reseller.'}`;
-    if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
-  }
-  async function showReseller(chatId, messageId, ed, id) {
-    const e = ctx.getDb().editions[ed];
-    const r = e.resellers.find((x) => x.id === id);
-    if (!r) { await answer('', 'Reseller not found'); return; }
-    const active = (r.status || 'active') === 'active';
-    const kb = [
-      [btn('✏️ Name', `rse:${ed}:${id}:name`), btn('🔤 Username', `rse:${ed}:${id}:user`)],
-      [btn('➕ Add Credits', `rse:${ed}:${id}:add`), btn('➖ Deduct Credits', `rse:${ed}:${id}:sub`)],
-      [btn('⏳ Durations', `rse:${ed}:${id}:dur`), btn('📦 Batch Limit', `rse:${ed}:${id}:batch`), btn('🔑 Key Limit', `rse:${ed}:${id}:max`)],
-      [btn('🔐 Reset Password', `rse:${ed}:${id}:pass`), btn('📝 Note', `rse:${ed}:${id}:note`)],
-      [btn('📊 Activity', `rsa:${ed}:${id}`)],
-      [btn(active ? '⛔️ Suspend' : '✅ Activate', `rst:${ed}:${id}`), btn('🗑 Delete', `rsdc:${ed}:${id}`)],
-      [btn('◀ Back', `rsl:${ed}:0`), btn('🔄 Refresh', `rs:${ed}:${id}`), btn('🏠 Menu', 'menu:main')]
-    ];
-    const text = `${resellerSummary(r)}\n\n<i>Panel: ${ed}</i>`;
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  async function showResellerActivity(chatId, messageId, ed, id) {
-    const e = ctx.getDb().editions[ed];
-    const r = e.resellers.find((x) => x.id === id);
-    if (!r) return;
-    const keys = ctx.getDb().keys.filter((k) => k.createdBy && k.createdBy.type === 'reseller' && k.createdBy.id === r.id);
-    const txs = e.transactions.filter((t) => t.resellerId === r.id).slice(0, 8);
-    const uname = '@' + String(r.username).toLowerCase();
-    const log = ctx.getDb().activityLog.filter((a) => String(a.actor).toLowerCase().includes(uname) || String(a.target).toLowerCase().includes(String(r.username).toLowerCase())).slice(0, 8);
-    const lines = [];
-    lines.push(`📊 <b>Reseller Activity — ${esc(r.name || r.username)}</b> <code>@${esc(r.username)}</code>`);
-    lines.push(`🔑 Keys generated: <b>${keys.length}</b>`);
-    lines.push('');
-    lines.push('🧾 <b>Recent transactions</b>');
-    if (!txs.length) lines.push('• none');
-    txs.forEach((t) => lines.push(`• ${t.amount > 0 ? '+' : ''}${t.amount} — ${esc(t.note || t.type)} <i>(${esc(fmtDate(t.createdAt))})</i>`));
-    lines.push('');
-    lines.push('🔑 <b>Recent keys</b>');
-    if (!keys.length) lines.push('• none');
-    keys.slice(-6).reverse().forEach((k) => lines.push(`• <code>${esc(k.key)}</code> — ${statusBadge(k)}`));
-    lines.push('');
-    lines.push('📜 <b>Recent log</b>');
-    if (!log.length) lines.push('• none');
-    log.forEach((a) => lines.push(`• ${esc(a.action)} — ${esc(a.details || a.target || '')} <i>(${esc(fmtDate(a.at))})</i>`));
-    const kb = [[btn('◀ Back', `rs:${ed}:${id}`), btn('🏠 Menu', 'menu:main')]];
-    if (messageId) await edit(chatId, messageId, lines.join('\n'), kb); else await send(chatId, lines.join('\n'), kb);
-  }
-
-  // ---------- Content (Version → Category → Import / Add New Feature) ----------
-  function featureCount(e, sec, g) { return ((e.games[g] && e.games[g].sections[sec]) || []).length; }
-  function versionHomeText(ed) {
-    const e = ctx.getDb().editions[ed];
-    const lines = [];
-    lines.push('⚙️ <b>Edit Options — Version ' + ed + '</b>');
-    lines.push('');
-    lines.push('Choose a category to add new options, edit names &amp; descriptions, or delete unwanted options. Changes go live in the External app instantly.');
-    lines.push('');
-    for (const c of CATEGORIES) {
-      lines.push(c.icon + ' <b>' + c.title + '</b> — 🔥 Normal: ' + featureCount(e, c.id, 'normal') + ' • 👑 MAX: ' + featureCount(e, c.id, 'max'));
-    }
-    return lines.join('\n');
-  }
-  function versionHomeKeyboard(ed) {
-    return [
-      [btn('📱 App', 'cat:' + ed + ':app'), btn('💠 Hologram', 'cat:' + ed + ':hologram')],
-      [btn('👕 Mod Skin', 'cat:' + ed + ':skin'), btn('🧩 Extras', 'cat:' + ed + ':extras')],
-      [btn('📂 Manage Slots', 'main:slots'), btn('🔑 Generate Keys', 'main:gen')],
-      [btn('◀ Edit Options', 'main:opts'), btn('🏠 Main Menu', 'menu:main')]
-    ];
-  }
-  async function showVersionHome(chatId, messageId, ed) {
-    const text = versionHomeText(ed);
-    const kb = versionHomeKeyboard(ed);
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  async function showOptionsVersions(chatId, messageId) {
-    const text = '⚙️ <b>Edit Options</b>\n\nChoose a version panel:\n\n📱 <b>3105</b> — App / Hologram / Mod Skin / Extras\n📱 <b>3106</b> — App / Hologram / Mod Skin / Extras\n\n➕ Add new options • ✏️ Update feature names &amp; descriptions • 🗑 Delete unwanted options.\nEverything stays synchronized with the External app.';
-    const kb = [
-      [btn('📱 3105 Options', 'v:3105'), btn('📱 3106 Options', 'v:3106')],
-      [btn('🏠 Main Menu', 'menu:main')]
-    ];
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  // ---------- Manage Slots (category → slot panel → add / edit / lock / preview) ----------
-  const SLOT_CATS = [
-    { id: 'app', label: '🎯 1. Aimbot', short: 'Aimbot' },
-    { id: 'hologram', label: '🔮 2. Hologram', short: 'Hologram' },
-    { id: 'skin', label: '👕 3. Mode Skin', short: 'Mode Skin' },
-    { id: 'extras', label: '⚡ 4. Extras', short: 'Extras' }
-  ];
-  function slotCatTitle(sec) {
-    const c = SLOT_CATS.find((x) => x.id === sec);
-    return c ? c.short : (catMeta(sec).title || sec);
-  }
-  async function showSlotCategories(chatId, messageId) {
-    const text = '⚙️ <b>MRCY Module Slots</b>\n\nSelect a module category to view and edit its slots:';
-    const kb = [
-      [btn('🎯 1. Aimbot', 'sc:app'), btn('🔮 2. Holograms', 'sc:hologram')],
-      [btn('👕 3. Mode Skin', 'sc:skin'), btn('⚡ 4. Extras', 'sc:extras')],
-      [btn('🏠 Main Menu', 'menu:main')]
-    ];
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  function slotPanelText(ed, sec, g) {
-    const e = ctx.getDb().editions[ed];
-    const list = (e.games[g] && e.games[g].sections[sec]) || [];
-    const locked = list.filter((x) => x.enabled === false).length;
-    const total = list.reduce((a, x) => a + (Number(x.size) || 0), 0);
-    const lines = [];
-    lines.push('📂 <b>Module Slot — ' + slotCatTitle(sec) + '</b>');
-    lines.push('');
-    lines.push('📦 <b>Slot:</b> Version <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'));
-    lines.push('🗂 <b>Features:</b> ' + list.length + ' • 🔒 Locked: ' + locked + ' • 💾 Size: ' + (total / 1024).toFixed(1) + ' KB');
-    lines.push('');
-    lines.push('Choose an action below. Changes are saved directly to the backend and synced with the External app.');
-    return lines.join('\n');
-  }
-  function slotPanelKeyboard(ed, sec, g) {
-    const mark = (e, gg) => (e === ed && gg === g ? '• ' : '');
-    return [
-      [btn(mark('3105', 'normal') + '3105 🔥 Normal', 'sc:' + sec + ':3105:normal'), btn(mark('3105', 'max') + '3105 👑 MAX', 'sc:' + sec + ':3105:max')],
-      [btn(mark('3106', 'normal') + '3106 🔥 Normal', 'sc:' + sec + ':3106:normal'), btn(mark('3106', 'max') + '3106 👑 MAX', 'sc:' + sec + ':3106:max')],
-      [btn('➕ Add New Feature', 'addf:' + ed + ':' + sec + ':' + g)],
-      [btn('✏️ Edit Old Feature', 'flist:' + ed + ':' + sec + ':' + g), btn('📋 Manage Existing Features', 'flist:' + ed + ':' + sec + ':' + g)],
-      [btn('🖼 Preview Slot', 'sl:' + ed + ':' + sec + ':' + g), btn('◀ Categories', 'main:slots')],
-      [btn('🏠 Main Menu', 'menu:main')]
-    ];
-  }
-  async function showSlotPanel(chatId, messageId, sec, ed, g) {
-    if (!SLOT_CATS.some((x) => x.id === sec)) sec = 'app';
-    if (!ctx.getDb().editions[ed]) ed = '3106';
-    if (g !== 'max') g = 'normal';
-    const text = slotPanelText(ed, sec, g);
-    const kb = slotPanelKeyboard(ed, sec, g);
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  async function showFeatureList(chatId, messageId, ed, sec, g) {
-    const e = ctx.getDb().editions[ed];
-    const list = (e.games[g] && e.games[g].sections[sec]) || [];
-    const lines = [];
-    lines.push('✏️ <b>Edit Old Feature — ' + slotCatTitle(sec) + '</b>');
-    lines.push('');
-    lines.push('📦 Version <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + ' • Features: <b>' + list.length + '</b>');
-    lines.push('');
-    if (list.length) {
-      list.slice(0, 10).forEach((x) => lines.push((x.enabled === false ? '🔒' : '🔓') + ' <b>' + esc(x.name) + '</b> — ' + (Number(x.size) / 1024).toFixed(1) + ' KB • ' + (x.enabled === false ? 'Locked' : 'Unlocked')));
-      if (list.length > 10) lines.push('…and ' + (list.length - 10) + ' more');
-      lines.push('');
-      lines.push('Tap a feature to open its preview and management options.');
-    } else {
-      lines.push('No features in this slot yet. Tap ➕ Add New Feature to create the first one.');
-    }
-    const rows = [];
-    list.slice(0, 12).forEach((x) => {
-      rows.push([btn((x.enabled === false ? '🔒' : '🔓') + ' ' + String(x.name).slice(0, 34) + ' • ' + (Number(x.size) / 1024).toFixed(0) + 'KB', 'catf:' + ed + ':' + sec + ':' + g + ':' + x.id)]);
-    });
-    rows.push([btn('➕ Add New Feature', 'addf:' + ed + ':' + sec + ':' + g)]);
-    rows.push([btn('◀ Slot Panel', 'sc:' + sec + ':' + ed + ':' + g), btn('🏠 Main Menu', 'menu:main')]);
-    const text = lines.join('\n');
-    if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
-  }
-  async function sendSlotPreview(chatId, ed, sec, g) {
-    const e = ctx.getDb().editions[ed];
-    const list = (e.games[g] && e.games[g].sections[sec]) || [];
-    const total = list.reduce((a, x) => a + (Number(x.size) || 0), 0);
-    await sendPhoto(chatId, '🖼 <b>SLOT PREVIEW</b>\n📂 <b>' + slotCatTitle(sec) + '</b> • Version <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + '\n📦 Files: <b>' + list.length + '</b> • ' + (total / 1024).toFixed(1) + ' KB\n\n⚡ MRCY External • Premium VIP Slot', null);
-  }
-  async function sendFeaturePreview(chatId, fx, ed, sec, g) {
-    const meta = catMeta(sec);
-    await sendPhoto(chatId, '🖼 <b>FEATURE PREVIEW</b>\n' + meta.icon + ' <b>' + esc(fx.name) + '</b>\nVersion <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + ' • ' + meta.title + '\n📎 ' + esc(fx.fileName) + ' • ' + (Number(fx.size) / 1024).toFixed(1) + ' KB\n' + (fx.enabled !== false ? '🔓 Unlocked — visible in app' : '🔒 Locked — hidden from app') + ' • ⚡ MRCY External', null);
-  }
-  function categoryText(ed, sec, g) {
-    const e = ctx.getDb().editions[ed];
-    const list = (e.games[g].sections[sec]) || [];
-    return '📂 <b>' + slotCatTitle(sec) + ' — Version ' + ed + '</b>\nGame: ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + '\nFeatures: <b>' + list.length + '</b>\n\nTap a feature to open its preview and management options, or tap ➕ Add New Feature to upload a new file into this slot.';
-  }
-  function categoryKeyboard(ed, sec, g) {
-    const e = ctx.getDb().editions[ed];
-    const na = featureCount(e, sec, 'normal'), ma = featureCount(e, sec, 'max');
-    const list = (e.games[g].sections[sec]) || [];
-    const rows = [];
-    rows.push([
-      btn((g === 'normal' ? '• ' : '') + '🔥 Normal (' + na + ')', 'catg:' + ed + ':' + sec + ':normal'),
-      btn((g === 'max' ? '• ' : '') + '👑 MAX (' + ma + ')', 'catg:' + ed + ':' + sec + ':max')
-    ]);
-    list.slice(0, 12).forEach((fx) => {
-      rows.push([btn((fx.enabled === false ? '🔒' : '🔓') + ' ' + String(fx.name).slice(0, 32) + ' • ' + (Number(fx.size) / 1024).toFixed(0) + 'KB', 'catf:' + ed + ':' + sec + ':' + g + ':' + fx.id)]);
-    });
-    rows.push([btn('➕ Add New Feature', 'addf:' + ed + ':' + sec + ':' + g), btn('🖼 Preview Slot', 'sl:' + ed + ':' + sec + ':' + g)]);
-    rows.push([btn('◀ Slot Panel', 'sc:' + sec + ':' + ed + ':' + g), btn('🏠 Main Menu', 'menu:main')]);
-    return { text: categoryText(ed, sec, g), kb: rows };
-  }
-  async function showCategory(chatId, messageId, ed, sec, g) {
-    const { text, kb } = categoryKeyboard(ed, sec, g);
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  async function showImport(chatId, messageId, ed, sec, g) {
-    const meta = catMeta(sec);
-    const text = '📥 <b>Import — ' + meta.icon + ' ' + meta.title + '</b>\nVersion <b>' + ed + '</b> • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + '\n\nUpload a new file into this slot. It will appear automatically in the External app.';
-    const kb = [
-      [btn('➕ Add New Option', 'addf:' + ed + ':' + sec + ':' + g)],
-      [btn('◀ Back to Slot', 'catg:' + ed + ':' + sec + ':' + g), btn('📂 Manage Slots', 'main:slots')],
-      [btn('🏠 Main Menu', 'menu:main')]
-    ];
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+    if (st === 'active') return { key: st, icon: '🟢', label: 'ACTIVE' };
+    if (st === 'unused') return { key: st, icon: '🟣', label: 'UNUSED' };
+    if (st === 'expired') return { key: st, icon: '🟠', label: 'EXPIRED' };
+    return { key: st, icon: '🔴', label: String(st || 'unknown').toUpperCase() };
   }
   function findFeatureById(ed, sec, g, fid) {
     const e = ctx.getDb().editions[ed];
-    return ((e.games[g].sections[sec]) || []).find((x) => x.id === fid) || null;
+    if (!e || !e.games[g] || !e.games[g].sections[sec]) return null;
+    return e.games[g].sections[sec].find((x) => x.id === fid) || null;
+  }
+  function allSlotsFlat() {
+    const db = ctx.getDb();
+    const out = [];
+    for (const ed of ctx.EDITIONS) {
+      for (const g of ctx.GAMES) {
+        for (const sec of ctx.SECTIONS) {
+          const arr = (db.editions[ed].games[g].sections[sec]) || [];
+          for (const f of arr) out.push({ ed, g, sec, f });
+        }
+      }
+    }
+    return out;
+  }
+
+  // ---------- Main dashboard ----------
+  function homeText() {
+    const c = keyCounts();
+    const b = loadBoard();
+    const lines = [];
+    lines.push('⚡ <b>MRCY EXTERNAL — ADMIN DASHBOARD</b> ⚡');
+    lines.push('');
+    lines.push('👑 <b>Admin Role:</b> Admin');
+    lines.push('🖥 <b>System Name:</b> MRCY External');
+    lines.push('🔑 <b>Total Keys:</b> ' + c.total);
+    lines.push('🟢 <b>Active Keys:</b> ' + c.active);
+    lines.push('🟣 <b>Unused Keys:</b> ' + c.unused);
+    lines.push('🌐 <b>Universal Key System:</b> Enabled — one key works on 3105 &amp; 3106');
+    if (b.maintenance.enabled) lines.push('🛠 <b>Maintenance:</b> 🔴 ON');
+    lines.push('');
+    lines.push('Please choose an action below:');
+    return lines.join('\n');
+  }
+  function homeKeyboard() {
+    return [
+      [btn('🔑 Generate Keys', 'm:gen'), btn('🗝 Manage Keys', 'm:keys')],
+      [btn('📂 Manage Slots', 'm:slots'), btn('✏️ Edit Option Names', 'm:opts')],
+      [btn('📥 Download Slot Files', 'm:dl'), btn('📢 Channel Link', 'm:chan')],
+      [btn('🛠 Maintenance Mode', 'm:maint'), btn('🏪 Resellers', 'm:rsl')]
+    ];
+  }
+  async function showHome(chatId, messageId, photo) {
+    const text = homeText();
+    const kb = homeKeyboard();
+    if (messageId) { await edit(chatId, messageId, text, kb); return; }
+    if (photo) { await sendPhoto(chatId, text, kb); return; }
+    await send(chatId, text, kb);
+  }
+
+  // ---------- Generate Keys ----------
+  const GEN_DURATIONS = [
+    ['🕐 1 Hour', '1h'], ['📅 1 Day', '1d'],
+    ['📅 7 Days', '7d'], ['📅 15 Days', '15d'],
+    ['📅 3 Days', '3d'], ['📅 30 Days', '30d'],
+    ['⏱ Custom Hours', 'ch'], ['📅 Custom Days', 'cd']
+  ];
+  function genDurationSeconds(code) {
+    const fixed = { '1h': 3600, '1d': 86400, '3d': 3 * 86400, '7d': 7 * 86400, '15d': 15 * 86400, '30d': 30 * 86400 };
+    return fixed[code] || 0;
+  }
+  function genDurationKeyboard(custom) {
+    const p = custom ? 'gen:cndur' : 'gen:dur';
+    const rows = [];
+    for (let i = 0; i < GEN_DURATIONS.length; i += 2) {
+      rows.push(GEN_DURATIONS.slice(i, i + 2).map((d) => btn(d[0], p + ':' + d[1])));
+    }
+    if (!custom) rows.push([btn('✏️ Custom Name Key', 'gen:name')]);
+    rows.push([btn('◀ Main Menu', 'home')]);
+    return rows;
+  }
+  function genAskText(customName) {
+    return '🔑 <b>Generate MRCY Key</b>\n\n' + (customName ? 'Custom key name: <code>' + esc(customName) + '</code>\n\n' : '') + 'Select duration for the new key:';
+  }
+  async function finishGenKeys(chatId, userId, d, count) {
+    const db = ctx.getDb();
+    const panel = d.panel || '3106';
+    const totalSec = d.durationSeconds;
+    const label = fmtDuration(totalSec);
+    const created = [];
+    const dms = ctx.DURATION_MS || {};
+    for (let i = 0; i < Math.max(1, count); i++) {
+      let key;
+      if (d.customName) {
+        key = ctx.normalizeKey(count === 1 ? d.customName : d.customName + '-' + (i + 1));
+        if (db.keys.some((k) => k.key === key)) continue;
+      } else {
+        key = ctx.generateKey();
+        while (db.keys.some((k) => k.key === key)) key = ctx.generateKey();
+      }
+      const std = Object.keys(dms).find((tp) => dms[tp] / 1000 === totalSec);
+      const rec = {
+        key, status: 'active',
+        durationDays: Math.round((totalSec / 86400) * 100) / 100,
+        durationType: std || null,
+        durationSeconds: totalSec,
+        edition: panel, origin: panel, note: d.note || '', createdAt: ctx.nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
+        createdBy: { type: 'admin', id: 'admin', name: 'Admin (Telegram)' }, usage: []
+      };
+      ctx.logKeyUsage(rec, 'created', 'Generated via Telegram Admin Board (' + panel + ' panel, universal key)', 'admin:telegram');
+      db.keys.push(rec);
+      created.push(rec);
+    }
+    ctx.logActivity(panel, 'admin:telegram', 'key_generate', created.length + ' key(s)', label + ' • universal • ' + (d.note || 'no note'));
+    ctx.saveDb();
+    clearSession(userId);
+    const lines = ['✅ <b>Generated ' + created.length + ' universal key(s)</b>', 'Works on both 3105 and 3106 apps.', ''];
+    created.forEach((k) => lines.push('🔑 <code>' + esc(k.key) + '</code> — ' + label));
+    if (created.length > 15) lines.push('', '…and ' + (created.length - 15) + ' more keys (saved in database).');
+    lines.push('', 'Tap a key below to manage it:');
+    const kb = created.slice(0, 15).map((k) => ([btn(k.key, 'kshow:' + k.key)]));
+    kb.push([btn('🗝 Manage Keys', 'm:keys'), btn('🏠 Main Menu', 'home')]);
+    await send(chatId, lines.join('\n').slice(0, 4096), kb);
+    return created;
+  }
+
+  // ---------- Manage Keys ----------
+  function keyPanelText(k) {
+    const st = keyDisplayStatus(k);
+    const lines = [];
+    lines.push('🔑 <b>KEY DETAILS</b>');
+    lines.push('');
+    lines.push('🔐 <b>Key Name:</b> <code>' + esc(k.key) + '</code>');
+    lines.push('⏳ <b>Key Duration:</b> ' + esc(fmtDuration(ctx.durationSecondsFor(k))) + (k.durationType ? ' (' + esc(k.durationType) + ')' : ''));
+    let remaining = 'Not activated yet';
+    if (k.expiresAt && k.activatedAt) {
+      const left = new Date(k.expiresAt).getTime() - Date.now();
+      remaining = left > 0 ? fmtDuration(left / 1000) : 'Expired';
+    } else if (ctx.computeKeyStatus(k) === 'expired') remaining = 'Expired';
+    lines.push('⌛ <b>Remaining Time:</b> ' + remaining);
+    lines.push('📅 <b>Expiry Date:</b> ' + (k.expiresAt ? esc(fmtDate(k.expiresAt)) : '<i>Activates on first use</i>'));
+    lines.push('📌 <b>Key Status:</b> ' + st.icon + ' <b>' + st.label + '</b>');
+    lines.push('📱 <b>Bound Device / HWID:</b> ' + (k.deviceId ? '<code>' + esc(k.deviceId) + '</code>' : '<i>Not bound</i>'));
+    const ver = String(k.edition || k.origin || '3106');
+    lines.push('📦 <b>Version:</b> ' + (ver === '3105' || ver === '3106' ? ver : 'Universal') + ' (universal)');
+    if (k.note) lines.push('📝 <b>Note:</b> ' + esc(k.note));
+    return lines.join('\n');
+  }
+  function keyPanelKeyboard(k) {
+    const key = k.key;
+    return [
+      [btn('➕ Plus Time', 'kx:' + key + ':ext'), btn('➖ Reduce Time', 'kx:' + key + ':red')],
+      [btn('▶️ Use Key', 'kuse:' + key), btn('🔄 Reset Key', 'kreset:' + key)],
+      [btn('🗑 Delete Key', 'kdel:' + key), btn('🏠 Main Menu', 'home')]
+    ];
+  }
+  async function showKeyPanel(chatId, messageId, k, prefix) {
+    const text = (prefix ? prefix + '\n\n' : '') + keyPanelText(k);
+    const kb = keyPanelKeyboard(k);
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  function performKeyDuration(k, action, amount, unit) {
+    const unitSec = unit === 'seconds' ? 1 : unit === 'minutes' ? 60 : unit === 'hours' ? 3600 : unit === 'weeks' ? 7 * 86400 : unit === 'months' ? 30 * 86400 : 86400;
+    const delta = (action === 'reduce' ? -1 : 1) * Math.abs(amount) * unitSec;
+    if (k.activatedAt || k.expiresAt) {
+      if (!k.expiresAt) k.expiresAt = new Date(Date.now() + ctx.durationSecondsFor(k) * 1000).toISOString();
+      const next = new Date(k.expiresAt).getTime() + delta * 1000;
+      k.expiresAt = new Date(Math.max(Date.now() + 1000, next)).toISOString();
+      ctx.syncSessionsForKey(k);
+      const label = (action === 'reduce' ? 'Reduced' : 'Extended') + ' by ' + amount + ' ' + unit + ' → new expiry ' + k.expiresAt.slice(0, 19).replace('T', ' ');
+      ctx.logKeyUsage(k, action === 'reduce' ? 'reduced' : 'extended', label, 'admin:telegram');
+      ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_' + (action === 'reduce' ? 'reduce' : 'extend'), k.key, label);
+    } else {
+      const total = ctx.durationSecondsFor(k) + delta;
+      if (total < 60) return 'Duration cannot be reduced below 1 minute.';
+      k.durationSeconds = Math.round(total);
+      const dms = ctx.DURATION_MS || {};
+      const std = Object.keys(dms).find((t) => dms[t] / 1000 === k.durationSeconds);
+      if (std) { k.durationType = std; k.durationDays = ctx.DURATION_DAYS[std]; }
+      else { k.durationType = null; k.durationDays = Math.max(1, Math.round(k.durationSeconds / 86400)); }
+      const label = (action === 'reduce' ? 'Reduced' : 'Extended') + ' by ' + amount + ' ' + unit + ' → duration ' + fmtDuration(k.durationSeconds) + ' (before activation)';
+      ctx.logKeyUsage(k, action === 'reduce' ? 'reduced' : 'extended', label, 'admin:telegram');
+      ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_' + (action === 'reduce' ? 'reduce' : 'extend'), k.key, label);
+    }
+    ctx.saveDb();
+    return null;
+  }
+
+  // ---------- Slots ----------
+  function slotInfoText(ed, sec, g, f) {
+    const meta = catMeta(sec);
+    const hasFile = !!(f.fileName && fs.existsSync(path.join(ctx.FILES_DIR, f.fileName)));
+    const locked = f.enabled === false;
+    const lines = [];
+    lines.push('📂 <b>SLOT MANAGEMENT</b>');
+    lines.push('');
+    lines.push('🗂 <b>Category:</b> ' + meta.icon + ' ' + meta.title);
+    lines.push('🆔 <b>Slot ID:</b> <code>' + esc(f.id) + '</code>');
+    lines.push('📌 <b>Slot Name:</b> ' + esc(f.name));
+    lines.push('📝 <b>Description:</b> ' + esc(f.subtitle || '—'));
+    lines.push('📎 <b>File Information:</b> ' + (f.fileName ? '<code>' + esc(f.fileName) + '</code> • ' + (Number(f.size) / 1024).toFixed(1) + ' KB' : '<i>No file uploaded</i>'));
+    lines.push('🌐 <b>File Status:</b> ' + (hasFile ? (locked ? '🔴 Offline (slot locked)' : '🟢 Online') : '🔴 Offline (no file)'));
+    lines.push('🔐 <b>Slot Status:</b> ' + (locked ? '🔒 Locked' : '🔓 Unlocked'));
+    lines.push('📱 <b>Version:</b> ' + ed + ' • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'));
+    return lines.join('\n');
+  }
+  function slotKeyboard(ed, sec, g, f) {
+    const base = ':' + ed + ':' + sec + ':' + g + ':' + f.id;
+    const locked = f.enabled === false;
+    return [
+      [btn('✏️ Edit Name', 'sl:name' + base), btn('✏️ Edit Description', 'sl:desc' + base)],
+      [btn('📤 Upload File', 'sl:up' + base), btn('📥 Download Slot File', 'sl:dl' + base)],
+      [btn(locked ? '🔓 Unlock Slot' : '🔒 Lock Slot', 'sl:lock' + base), btn('🗑 Delete Slot', 'sl:del' + base)],
+      [btn('◀ Back to Slots', 'm:slots')]
+    ];
+  }
+  async function showSlot(chatId, messageId, ed, sec, g, fid, prefix) {
+    const f = findFeatureById(ed, sec, g, fid);
+    if (!f) { await send(chatId, '❌ Slot not found.', [[btn('◀ Back to Slots', 'm:slots')], HOME_ROW]); return; }
+    const text = (prefix ? prefix + '\n\n' : '') + slotInfoText(ed, sec, g, f);
+    const kb = slotKeyboard(ed, sec, g, f);
+    if (messageId) await edit(chatId, messageId, text.slice(0, 4096), kb); else await send(chatId, text, kb);
+  }
+  function slotFileRefs(fileName) {
+    return allSlotsFlat().filter((s) => s.f.fileName === fileName).length;
   }
   function applyFeatureLock(f, sec) {
     const db = ctx.getDb();
@@ -648,361 +497,184 @@ function start(ctx) {
     }
     return Array.from(touched);
   }
-  function featureDetailText(f, ed, sec, g) {
-    const meta = catMeta(sec);
-    const locked = f.enabled === false;
-    const lines = [];
-    lines.push('🖼 <b>FEATURE PREVIEW</b>');
-    lines.push('');
-    lines.push('📌 <b>Name:</b> ' + esc(f.name));
-    lines.push('📝 <b>Description:</b> ' + esc(f.subtitle || '(no description)'));
-    lines.push('📂 <b>Slot:</b> ' + meta.icon + ' ' + meta.title + ' • Version ' + ed + ' • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'));
-    lines.push('📎 <b>Uploaded File:</b> ' + (f.fileName ? '✅ Uploaded • <code>' + esc(f.fileName) + '</code> • ' + (Number(f.size) / 1024).toFixed(1) + ' KB' : '❌ No file'));
-    lines.push(locked ? '🔒 <b>Status:</b> Locked — hidden from External app' : '🔓 <b>Status:</b> Unlocked — visible in External app');
-    lines.push('🕒 Updated: ' + esc(fmtDate(f.updatedAt)));
-    return lines.join('\n');
-  }
-  function featureDetailKeyboard(ed, sec, g, fid) {
-    const f = findFeatureById(ed, sec, g, fid);
-    const locked = f ? f.enabled === false : false;
-    const base = ':' + ed + ':' + sec + ':' + g + ':' + fid;
-    return [
-      [btn('✏️ Change Feature Name', 'ef' + base + ':name'), btn('✏️ Edit Description', 'ef' + base + ':desc')],
-      [btn('📎 Replace Uploaded File', 'ef' + base + ':file'), btn('💾 Save Changes', 'fsave' + base)],
-      [btn(locked ? '🔓 Unlock Feature' : '🔒 Lock Feature', 'ftog' + base)],
-      [btn(g === 'normal' ? '🔁 Move to Free Fire MAX' : '🔁 Move to Free Fire Normal', 'fg' + base)],
-      [btn('🗑 Delete Feature', 'fdelc' + base)],
-      [btn('◀ Feature List', 'flist:' + ed + ':' + sec + ':' + g), btn('🏠 Main Menu', 'menu:main')]
-    ];
-  }
-  async function showFeatureDetail(chatId, messageId, ed, sec, g, fid, preview) {
-    const f = findFeatureById(ed, sec, g, fid);
-    if (!f) { await send(chatId, 'Feature not found.', [[btn('◀ Back', `catg:${ed}:${sec}:${g}`)]]); return; }
-    if (preview) await sendFeaturePreview(chatId, f, ed, sec, g);
-    const text = featureDetailText(f, ed, sec, g);
-    const kb = featureDetailKeyboard(ed, sec, g, fid);
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-
-  // ---------- IPAs & Updates ----------
-  function ipaText(ed) {
-    const e = ctx.getDb().editions[ed];
-    const lines = [`📱 <b>IPAs — ${ed} Panel</b>`];
-    for (const g of ['normal', 'max']) {
-      const ipa = e.ipas && e.ipas[g];
-      if (!ipa) lines.push(`• ${g === 'max' ? 'Free Fire MAX' : 'Free Fire Normal'}: <i>not uploaded</i>`);
-      else lines.push(`• ${g === 'max' ? 'Free Fire MAX' : 'Free Fire Normal'}: <b>v${esc(ipa.version || '-')}</b> • ${(Number(ipa.size) / 1048576).toFixed(2)} MB • <code>${esc(ipa.fileName)}</code>`);
-    }
-    const au = e.appUpdate || {};
-    lines.push('');
-    lines.push(`⬆️ <b>App Update</b>: ${au.enabled ? '🟢 enabled' : '🔴 disabled'} • version <b>${esc(au.version || '-')}</b> • build <b>${Number(au.build) || 0}</b>${au.required ? ' • REQUIRED' : ''}`);
-    if (au.notes) lines.push(`📝 ${esc(au.notes)}`);
-    return lines.join('\n');
-  }
-  async function showIpas(chatId, messageId, ed) {
-    const kb = [
-      [btn('📤 Upload Normal IPA', `ipa:up:${ed}:normal`), btn('📤 Upload MAX IPA', `ipa:up:${ed}:max`)],
-      [btn('⬆️ App Update Settings', `au:panel:${ed}`)],
-      [btn('🗑 Delete Normal IPA', `ipa:delc:${ed}:normal`), btn('🗑 Delete MAX IPA', `ipa:delc:${ed}:max`)],
-      [btn('◀ Panels', 'menu:ipas'), btn('🔄 Refresh', `ipa:panel:${ed}`), btn('🏠 Menu', 'menu:main')]
-    ];
-    const text = ipaText(ed);
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  async function showIpaPanels(chatId, messageId) {
-    const kb = [[btn('📱 3105 Panel', 'ipa:panel:3105')], [btn('📱 3106 Panel', 'ipa:panel:3106')], [btn('🏠 Main Menu', 'menu:main')]];
-    const text = '📱 <b>IPAs &amp; Updates</b>\nChoose a panel:';
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  async function showAppUpdate(chatId, messageId, ed) {
-    const e = ctx.getDb().editions[ed];
-    const au = e.appUpdate || {};
-    const text = `⬆️ <b>App Update — ${ed} Panel</b>\n` +
-      `Status: ${au.enabled ? '🟢 Enabled' : '🔴 Disabled'}\n` +
-      `Version: <b>${esc(au.version || '-')}</b>  •  Build: <b>${Number(au.build) || 0}</b>\n` +
-      `Required: ${au.required ? 'YES' : 'no'}\n` +
-      `Notes: ${esc(au.notes || '-')}\n` +
-      `URL: ${esc(au.url || '(hosted IPA / default)')}`;
-    const kb = [
-      [btn(au.enabled ? '🔴 Disable' : '🟢 Enable', `au:tog:${ed}`), btn(au.required ? 'Make Optional' : 'Mark Required', `au:req:${ed}`)],
-      [btn('✏️ Version', `au:set:${ed}:version`), btn('✏️ Build', `au:set:${ed}:build`)],
-      [btn('✏️ Notes', `au:set:${ed}:notes`), btn('✏️ URL', `au:set:${ed}:url`)],
-      [btn('◀ Back', `ipa:panel:${ed}`), btn('🔄 Refresh', `au:panel:${ed}`), btn('🏠 Menu', 'menu:main')]
-    ];
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-
-  // ---------- Pricing ----------
-  async function showPricingPanel(chatId, messageId) {
-    const kb = [[btn('📱 3105 Panel', 'pr:panel:3105')], [btn('📱 3106 Panel', 'pr:panel:3106')], [btn('🏠 Main Menu', 'menu:main')]];
-    const text = '💰 <b>Credit Pricing</b>\nChoose a panel:';
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  async function showPricing(chatId, messageId, ed) {
-    const e = ctx.getDb().editions[ed];
-    const p = e.pricing;
-    const text = `💰 <b>Pricing — ${ed} Panel</b>\n• Hourly: <b>${p.hourly}</b> credits\n• Weekly: <b>${p.weekly}</b> credits\n• Monthly: <b>${p.monthly}</b> credits`;
-    const kb = [
-      [btn('✏️ Hourly', `pr:set:${ed}:hourly`), btn('✏️ Weekly', `pr:set:${ed}:weekly`), btn('✏️ Monthly', `pr:set:${ed}:monthly`)],
-      [btn('◀ Back', 'pricing:start'), btn('🔄 Refresh', `pr:panel:${ed}`), btn('🏠 Menu', 'menu:main')]
-    ];
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-
-  // ---------- Activity ----------
-  async function showActivity(chatId, messageId, page) {
+  function syncRename(f, sec, oldName) {
     const db = ctx.getDb();
-    const perPage = 15;
-    const list = db.activityLog;
-    const pages = Math.max(1, Math.ceil(list.length / perPage));
-    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
-    const slice = list.slice(page * perPage, page * perPage + perPage);
-    const lines = [`📜 <b>Activity Log</b> (${list.length} entries)`];
-    slice.forEach((a) => {
-      const tag = a.edition === 'global' ? '' : `[${a.edition}] `;
-      lines.push(`• ${tag}<b>${esc(String(a.action || '').replace(/_/g, ' '))}</b> ${esc(a.target || '')} — ${esc(a.details || '')} <i>${esc(a.actor || '')} · ${esc(fmtDate(a.at))}</i>`);
-    });
-    if (!slice.length) lines.push('No activity yet.');
-    const nav = [];
-    if (page > 0) nav.push(btn('◀ Prev', `activity:${page - 1}`));
-    nav.push(btn(`${page + 1}/${pages}`, 'noop'));
-    if (page < pages - 1) nav.push(btn('Next ▶', `activity:${page + 1}`));
-    const kb = [nav, [btn('🔄 Refresh', `activity:${page}`), btn('🏠 Menu', 'menu:main')]];
-    const text = lines.join('\n').slice(0, 4096);
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+    const now = ctx.nowIso();
+    const oldLc = String(oldName || '').trim().toLowerCase();
+    let count = 1;
+    for (const edKey of Object.keys(db.editions)) {
+      const e = db.editions[edKey];
+      for (const gk of ['normal', 'max']) {
+        const secs = (e.games[gk] && e.games[gk].sections) || {};
+        for (const secKey of Object.keys(secs)) {
+          for (const x of (secs[secKey] || [])) {
+            if (x === f) continue;
+            if (x.id === f.id || (secKey === sec && String(x.name || '').trim().toLowerCase() === oldLc)) {
+              x.name = f.name;
+              x.updatedAt = now;
+              count++;
+            }
+          }
+        }
+      }
+    }
+    return count;
+  }
+  function allSlotsPages(perPage) {
+    const all = allSlotsFlat();
+    return { all, pages: Math.max(1, Math.ceil(all.length / perPage)) };
   }
 
-  // ---------- Admins ----------
-  async function showAdmins(chatId, messageId, userId) {
-    const ids = Array.from(admins());
+  async function showSlotsList(chatId, messageId, page) {
+    const per = 6;
+    const { all, pages } = allSlotsPages(per);
+    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    const slice = all.slice(page * per, page * per + per);
+    const lines = ['📂 <b>Manage Slots</b>', '', 'All existing slots and uploaded files:', ''];
+    if (all.length) {
+      slice.forEach((s) => {
+        lines.push((s.f.enabled === false ? '🔒' : '🔓') + ' <b>' + esc(s.f.name) + '</b> — ' + catMeta(s.sec).title + ' • ' + s.ed + ' • ' + (s.g === 'max' ? 'Free Fire MAX' : 'Free Fire Normal') + ' • ' + (s.f.fileName ? (Number(s.f.size) / 1024).toFixed(1) + ' KB' : 'no file'));
+      });
+      lines.push('');
+      lines.push('Page ' + (page + 1) + '/' + pages + ' • Total slots: ' + all.length);
+    } else {
+      lines.push('No slots yet. Tap ➕ Add New to create the first slot.');
+    }
     const rows = [];
-    ids.forEach((id) => {
-      const env = isEnvAdmin(id) ? ' (env)' : '';
-      if (!isEnvAdmin(id)) rows.push([btn(`🗑 Remove ${id}${env}`, `adm:rmc:${id}`)]);
+    slice.forEach((s) => {
+      rows.push([btn((s.f.enabled === false ? '🔒 ' : '') + String(s.f.name).slice(0, 28) + ' • ' + s.ed + ' ' + (s.g === 'max' ? 'MAX' : 'Normal'), 'slot:' + s.ed + ':' + s.sec + ':' + s.g + ':' + s.f.id)]);
     });
-    rows.push([btn('➕ Add Admin (by Telegram ID)', 'adm:add')]);
-    rows.push([btn('🔄 Refresh', 'menu:admins'), btn('🏠 Menu', 'menu:main')]);
-    const lines = ['🛡 <b>Bot Admins</b>', 'Only these Telegram user IDs can control the bot.', ''];
-    ids.forEach((id) => lines.push(`• <code>${esc(id)}</code>${isEnvAdmin(id) ? ' <i>(from env)</i>' : ''}${String(id) === String(userId) ? ' ← you' : ''}`));
-    lines.push('', `Your Telegram ID: <code>${esc(userId)}</code>`);
+    const nav = [];
+    if (page > 0) nav.push(btn('◀ Prev', 'm:slots:' + (page - 1)));
+    if (pages > 1) nav.push(btn((page + 1) + '/' + pages, 'noop'));
+    if (page < pages - 1) nav.push(btn('Next ▶', 'm:slots:' + (page + 1)));
+    if (nav.length) rows.push(nav);
+    rows.push([btn('➕ Add New', 'slotnew'), btn('📥 Download Slots', 'm:dl')]);
+    rows.push([btn('◀ Back to Main Menu', 'home')]);
     const text = lines.join('\n');
     if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
   }
 
-  // ---------- Key actions ----------
-  function performKeyDuration(k, action, amount, unit) {
-    const unitSec = unit === 'seconds' ? 1 : unit === 'minutes' ? 60 : unit === 'hours' ? 3600 : unit === 'weeks' ? 7 * 86400 : unit === 'months' ? 30 * 86400 : 86400;
-    const delta = (action === 'reduce' ? -1 : 1) * Math.abs(amount) * unitSec;
-    const db = ctx.getDb();
-    if (k.activatedAt || k.expiresAt) {
-      if (!k.expiresAt) k.expiresAt = new Date(Date.now() + ctx.durationSecondsFor(k) * 1000).toISOString();
-      const next = new Date(k.expiresAt).getTime() + delta * 1000;
-      k.expiresAt = new Date(Math.max(Date.now() + 1000, next)).toISOString();
-      ctx.syncSessionsForKey(k);
-      const label = (action === 'reduce' ? 'Reduced' : 'Extended') + ' by ' + amount + ' ' + unit + ' → new expiry ' + k.expiresAt.slice(0, 19).replace('T', ' ');
-      ctx.logKeyUsage(k, action === 'reduce' ? 'reduced' : 'extended', label, 'admin:telegram');
-      ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_' + (action === 'reduce' ? 'reduce' : 'extend'), k.key, label);
-    } else {
-      const total = ctx.durationSecondsFor(k) + delta;
-      if (total < 60) return 'Duration cannot be reduced below 1 minute.';
-      k.durationSeconds = Math.round(total);
-      const std = Object.keys(ctx.DURATION_MS).find((t) => ctx.DURATION_MS[t] / 1000 === k.durationSeconds);
-      if (std) { k.durationType = std; k.durationDays = ctx.DURATION_DAYS[std]; }
-      else { k.durationType = null; k.durationDays = Math.max(1, Math.round(k.durationSeconds / 86400)); }
-      const label = (action === 'reduce' ? 'Reduced' : 'Extended') + ' by ' + amount + ' ' + unit + ' → duration ' + fmtDuration(k.durationSeconds) + ' (before activation)';
-      ctx.logKeyUsage(k, action === 'reduce' ? 'reduced' : 'extended', label, 'admin:telegram');
-      ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_' + (action === 'reduce' ? 'reduce' : 'extend'), k.key, label);
-    }
-    ctx.saveDb();
-    return null;
-  }
-
-  // ---------- Main menu (VIP control panel: Generate Keys / Edit Options / Manage Slots) ----------
-  function keyCounts() {
-    const keys = ctx.getDb().keys;
-    const c = { total: keys.length, active: 0, unused: 0, expired: 0, disabled: 0 };
-    for (const k of keys) { const st = ctx.computeKeyStatus(k); c[st] = (c[st] || 0) + 1; }
-    return c;
-  }
-  function mainMenuText() {
-    const c = keyCounts();
-    const lines = [];
-    lines.push('⚡ <b>MRCY EXTERNAL — CONTROL PANEL</b> ⚡');
-    lines.push('');
-    lines.push('👑 Role: <b>Admin</b>');
-    lines.push('🖥 System: <b>MRCY EXTERNAL (Dedicated)</b>');
-    lines.push('📦 Panels: <b>3105 &amp; 3106</b> • 🔑 Universal Keys');
-    lines.push('🔑 Keys: <b>' + c.total + '</b> total • 🟢 <b>' + c.active + '</b> active • 🟣 <b>' + c.unused + '</b> unused');
-    lines.push('');
-    lines.push('Please choose an action below:');
-    return lines.join('\n');
-  }
-  function mainMenuKeyboard() {
-    return [
-      [btn('🔑 Generate Keys', 'main:gen')],
-      [btn('⚙️ Edit Options', 'main:opts')],
-      [btn('📂 Manage Slots', 'main:slots')]
-    ];
-  }
-  async function showMain(chatId, messageId, withPhoto) {
-    const text = mainMenuText();
-    const kb = mainMenuKeyboard();
-    if (messageId) { await edit(chatId, messageId, text, kb); return; }
-    if (withPhoto) { await sendPhoto(chatId, text, kb); return; }
-    await send(chatId, text, kb);
-  }
-
-  // ---------- Generate Keys hub / duration picker ----------
-  function genHubText() {
-    const c = keyCounts();
-    return '🔑 <b>Generate Keys</b>\n\n' +
-      'Total: <b>' + c.total + '</b> • 🟢 Active: <b>' + c.active + '</b> • 🟣 Unused: <b>' + c.unused + '</b>\n' +
-      '🟠 Expired: <b>' + c.expired + '</b> • 🔴 Disabled: <b>' + c.disabled + '</b>\n\n' +
-      'Generate new universal access keys (work on both 3105 &amp; 3106 apps), choose their duration, or manage the keys you already generated.';
-  }
-  function genHubKeyboard() {
-    return [
-      [btn('➕ Generate New Key', 'gen:start'), btn('🗂 Manage Keys', 'mkeys')],
-      [btn('🏠 Main Menu', 'menu:main')]
-    ];
-  }
-  async function showGenHub(chatId, messageId) {
-    const text = genHubText();
-    const kb = genHubKeyboard();
-    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
-  }
-  const GEN_DURATIONS = [
-    ['🕐 1 Hour', '1h'], ['📅 1 Day', '1d'],
-    ['📅 7 Days', '7d'], ['📅 15 Days', '15d'],
-    ['📅 3 Days', '3d'], ['📅 30 Days', '30d'],
-    ['⏱ Custom Hours', 'ch'], ['📅 Custom Days', 'cd']
-  ];
-  function genDurationSeconds(code) {
-    const fixed = { '1h': 3600, '1d': 86400, '3d': 3 * 86400, '7d': 7 * 86400, '15d': 15 * 86400, '30d': 30 * 86400 };
-    return fixed[code] || 0;
-  }
-  function genDurationKeyboard(custom) {
-    const p = custom ? 'gen:cndur' : 'gen:dur';
-    const rows = [];
-    for (let i = 0; i < GEN_DURATIONS.length; i += 2) {
-      rows.push(GEN_DURATIONS.slice(i, i + 2).map((d) => btn(d[0], p + ':' + d[1])));
-    }
-    if (!custom) rows.push([btn('✏️ Custom Name Key', 'gen:name')]);
-    rows.push([btn('🏠 Main Menu', 'menu:main')]);
-    return rows;
-  }
-  function genAskDurationText(customName) {
-    return '🔑 <b>Generate MRCY Key</b>\n\n' + (customName ? 'Custom key name: <code>' + esc(customName) + '</code>\n\n' : '') + 'Select duration for the new key:';
-  }
-  async function finishGenKeys(chatId, userId, d, count) {
-    const db = ctx.getDb();
-    const panel = d.panel || '3106';
-    const totalSec = d.durationSeconds;
-    const label = fmtDuration(totalSec);
-    const created = [];
-    for (let i = 0; i < Math.max(1, count); i++) {
-      let key;
-      if (d.customName) {
-        key = ctx.normalizeKey(count === 1 ? d.customName : d.customName + '-' + (i + 1));
-        if (db.keys.some((k) => k.key === key)) continue;
-      } else {
-        key = ctx.generateKey();
-        while (db.keys.some((k) => k.key === key)) key = ctx.generateKey();
-      }
-      const std = Object.keys(ctx.DURATION_MS).find((tp) => ctx.DURATION_MS[tp] / 1000 === totalSec);
-      const rec = {
-        key, status: 'active',
-        durationDays: Math.round((totalSec / 86400) * 100) / 100,
-        durationType: std || null,
-        durationSeconds: totalSec,
-        edition: panel, origin: panel, note: d.note || '', createdAt: ctx.nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
-        createdBy: { type: 'admin', id: 'admin', name: 'Admin (Telegram)' }, usage: []
-      };
-      ctx.logKeyUsage(rec, 'created', 'Generated via Telegram bot (' + panel + ' panel, universal key)', 'admin:telegram');
-      db.keys.push(rec); created.push(rec);
-    }
-    ctx.logActivity(panel, 'admin:telegram', 'key_generate', created.length + ' key(s)', label + ' • universal • ' + (d.note || 'no note'));
-    ctx.saveDb(); clearSession(userId);
-    const lines = ['✅ <b>Generated ' + created.length + ' universal key(s)</b>', 'Works on both 3105 and 3106 apps.', ''];
-    created.forEach((k) => lines.push('🔑 <code>' + esc(k.key) + '</code> — ' + label));
-    lines.push('', 'Tap a key below to manage it:');
-    const kb = created.slice(0, 10).map((k) => ([btn(k.key, 'key:' + k.key)]));
-    kb.push([btn('🗂 Manage Keys', 'mkeys'), btn('🏠 Main Menu', 'menu:main')]);
-    await send(chatId, lines.join('\n').slice(0, 4096), kb);
-  }
-  // ---------- Manage Keys (search → key management: Reset / Delete / Pause / Resume) ----------
-  function keyDisplayStatus(k) {
-    if (k.status === 'disabled') return { key: 'paused', icon: '⏸', label: 'PAUSED' };
-    const st = ctx.computeKeyStatus(k);
-    if (st === 'active') return { key: st, icon: '🟢', label: 'ACTIVE' };
-    if (st === 'unused') return { key: st, icon: '🟣', label: 'UNUSED' };
-    if (st === 'expired') return { key: st, icon: '🟠', label: 'EXPIRED' };
-    return { key: st, icon: '🔴', label: String(st || 'unknown').toUpperCase() };
-  }
-  function keyMgmtText(k) {
-    const st = keyDisplayStatus(k);
-    const verRaw = String(k.edition || k.origin || '3106');
-    const verLabel = (verRaw === '3105' || verRaw === '3106') ? verRaw + ' panel (universal — works on 3105 &amp; 3106)' : 'Universal (3105 &amp; 3106)';
-    const lines = [];
-    lines.push('🔑 <b>KEY MANAGEMENT</b>');
-    lines.push('');
-    lines.push('🔐 <b>Key:</b> <code>' + esc(k.key) + '</code>');
-    lines.push('📌 <b>Key Status:</b> ' + st.icon + ' <b>' + st.label + '</b>');
-    lines.push('⏳ <b>Key Duration:</b> ' + esc(fmtDuration(ctx.durationSecondsFor(k))) + (k.durationType ? ' (' + esc(k.durationType) + ')' : ''));
-    lines.push('📅 <b>Activation Date:</b> ' + (k.activatedAt ? esc(fmtDate(k.activatedAt)) : '<i>not activated yet</i>'));
-    lines.push('🗓 <b>Expiry Date:</b> ' + (k.expiresAt ? esc(fmtDate(k.expiresAt)) + (new Date(k.expiresAt).getTime() <= Date.now() ? ' <i>(expired)</i>' : '') : '<i>activates on first use</i>'));
-    lines.push('📱 <b>Connected Device:</b> ' + (k.deviceId ? '<code>' + esc(k.deviceId) + '</code>' : '<i>not connected</i>'));
-    lines.push('📦 <b>Selected Version:</b> ' + verLabel);
-    if (k.note) lines.push('📝 <b>Note:</b> ' + esc(k.note));
-    return lines.join('\n');
-  }
-  function keyMgmtKeyboard(k) {
-    const paused = k.status === 'disabled';
-    const key = k.key;
-    return [
-      [btn('🔄 Reset Key', 'km:reset:' + key), btn('🗑 Delete Key', 'km:delete:' + key)],
-      [btn(paused ? '▶️ Resume Key' : '⏸ Pause Key', 'km:' + (paused ? 'resume' : 'pause') + ':' + key)],
-      [btn('➕ Extend', 'kx:' + key + ':ext'), btn('➖ Reduce', 'kx:' + key + ':red'), btn('🗓 Expiry', 'kx:' + key + ':exp')],
-      [btn('🔍 Search Another Key', 'mkeys:search')],
-      [btn('🏠 Main Menu', 'menu:main')]
-    ];
-  }
-  function manageKeysText() {
-    const db = ctx.getDb();
-    const c = keyCounts();
-    const bound = db.keys.filter((k) => k.deviceId).length;
-    const recent = db.keys.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 6);
-    const lines = [];
-    lines.push('🗝 <b>Manage Keys</b>');
-    lines.push('');
-    lines.push('🟢 Active Keys: <b>' + c.active + '</b>');
-    lines.push('📱 Bound Devices (HWID): <b>' + bound + '</b>');
-    lines.push('🟣 Unused: <b>' + c.unused + '</b> • 🟠 Expired: <b>' + c.expired + '</b> • ⏸ Paused: <b>' + c.disabled + '</b>');
-    lines.push('');
-    if (recent.length) {
-      lines.push('🕒 <b>Recent Keys:</b>');
-      recent.forEach((k) => {
-        const st = keyDisplayStatus(k);
-        lines.push('• <code>' + esc(k.key) + '</code> (' + fmtDuration(ctx.durationSecondsFor(k)) + ') — ' + st.icon + ' ' + st.label + (k.deviceId ? ' • 🔗 Bound' : ' • ⚪ Unbound'));
+  async function showDownloadFiles(chatId, messageId, page) {
+    const per = 8;
+    const all = allSlotsFlat().filter((s) => s.f.fileName);
+    const pages = Math.max(1, Math.ceil(all.length / per));
+    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    const slice = all.slice(page * per, page * per + per);
+    const lines = ['📥 <b>Download Slot Files</b>', '', 'Tap a file to download it. Original files are never deleted or modified.', ''];
+    if (all.length) {
+      slice.forEach((s) => {
+        lines.push('📎 <b>' + esc(s.f.name) + '</b> — ' + catMeta(s.sec).title + ' • ' + s.ed + ' ' + (s.g === 'max' ? 'MAX' : 'Normal') + ' • ' + esc(s.f.fileName) + ' • ' + (Number(s.f.size) / 1024).toFixed(1) + ' KB');
       });
+      lines.push('');
+      lines.push('Page ' + (page + 1) + '/' + pages + ' • Total files: ' + all.length);
     } else {
-      lines.push('No keys yet. Generate your first key.');
+      lines.push('No uploaded slot files yet.');
     }
-    return lines.join('\n');
+    const rows = [];
+    slice.forEach((s) => {
+      rows.push([btn('📥 ' + String(s.f.name).slice(0, 28) + ' • ' + (Number(s.f.size) / 1024).toFixed(0) + 'KB', 'dl:' + s.ed + ':' + s.sec + ':' + s.g + ':' + s.f.id)]);
+    });
+    const nav = [];
+    if (page > 0) nav.push(btn('◀ Prev', 'm:dl:' + (page - 1)));
+    if (pages > 1) nav.push(btn((page + 1) + '/' + pages, 'noop'));
+    if (page < pages - 1) nav.push(btn('Next ▶', 'm:dl:' + (page + 1)));
+    if (nav.length) rows.push(nav);
+    rows.push([btn('◀ Back to Slots', 'm:slots'), btn('🏠 Main Menu', 'home')]);
+    const text = lines.join('\n');
+    if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
   }
-  function manageKeysKeyboard() {
-    return [
-      [btn('🔍 Search / Manage Key', 'mkeys:search')],
-      [btn('➕ Generate New Key', 'gen:start'), btn('🏠 Main Menu', 'menu:main')]
+  async function sendSlotDocument(chatId, ed, sec, g, fid) {
+    const f = findFeatureById(ed, sec, g, fid);
+    const meta = catMeta(sec);
+    if (!f || !f.fileName) {
+      await send(chatId, '❌ No file uploaded for this slot yet.', [[btn('◀ Back to Slot', 'slot:' + ed + ':' + sec + ':' + g + ':' + fid)], HOME_ROW]);
+      return;
+    }
+    const full = path.join(ctx.FILES_DIR, f.fileName);
+    if (!fs.existsSync(full)) {
+      await send(chatId, '❌ File is missing on the server: <code>' + esc(f.fileName) + '</code>', [[btn('◀ Back to Slot', 'slot:' + ed + ':' + sec + ':' + g + ':' + fid)], HOME_ROW]);
+      return;
+    }
+    const res = await sendDocument(chatId, full, f.fileName, '📎 <b>' + esc(f.name) + '</b>\n' + meta.icon + ' ' + meta.title + ' • Version ' + ed + ' • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + '\n📦 ' + (Number(f.size) / 1024).toFixed(1) + ' KB');
+    if (!res || !res.ok) await send(chatId, '❌ Could not send the file. Telegram bot limit is 50 MB.', [[btn('◀ Back to Slots', 'm:slots')], HOME_ROW]);
+  }
+
+  // ---------- Edit Option Names ----------
+  async function showOptionNames(chatId, messageId, page) {
+    const per = 8;
+    const { all, pages } = allSlotsPages(per);
+    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    const slice = all.slice(page * per, page * per + per);
+    const lines = ['✏️ <b>Edit Option Names</b>', '', 'Select an option to change its display name. Only the display name changes — backend functionality and logic stay the same.'];
+    if (all.length) {
+      lines.push('');
+      slice.forEach((s) => lines.push('• <b>' + esc(s.f.name) + '</b> — ' + catMeta(s.sec).title + ' • ' + s.ed + ' ' + (s.g === 'max' ? 'MAX' : 'Normal')));
+      lines.push('');
+      lines.push('Page ' + (page + 1) + '/' + pages + ' • Total options: ' + all.length);
+    } else {
+      lines.push('', 'No options found.');
+    }
+    const rows = [];
+    slice.forEach((s) => {
+      rows.push([btn('✏️ ' + String(s.f.name).slice(0, 30) + ' • ' + catMeta(s.sec).icon + ' ' + s.ed, 'eop:' + s.ed + ':' + s.sec + ':' + s.g + ':' + s.f.id)]);
+    });
+    const nav = [];
+    if (page > 0) nav.push(btn('◀ Prev', 'm:opts:' + (page - 1)));
+    if (pages > 1) nav.push(btn((page + 1) + '/' + pages, 'noop'));
+    if (page < pages - 1) nav.push(btn('Next ▶', 'm:opts:' + (page + 1)));
+    if (nav.length) rows.push(nav);
+    rows.push([btn('🏠 Main Menu', 'home')]);
+    const text = lines.join('\n');
+    if (messageId) await edit(chatId, messageId, text, rows); else await send(chatId, text, rows);
+  }
+
+  // ---------- Channel Link ----------
+  async function showChannel(chatId, messageId, prefix) {
+    const b = loadBoard();
+    const text = (prefix ? prefix + '\n\n' : '') + '📢 <b>Channel Link</b>\n\n' +
+      '🔗 <b>Saved Channel Link:</b>\n<code>' + esc(b.channelLink) + '</code>\n\n' +
+      'This link is used by the External app Info section and the Telegram menus. Update it once and the new link is used automatically.';
+    const kb = [
+      [btn('✏️ Change Link', 'chan:set'), btn('🔄 Refresh', 'm:chan')],
+      [btn('🏠 Main Menu', 'home')]
     ];
-  }
-  async function showManageKeys(chatId, messageId) {
-    const text = manageKeysText();
-    const kb = manageKeysKeyboard();
     if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
   }
-  function unauthText() {
-    return '🔒 <b>Unauthorized</b>\nThis is a private admin bot.\nSend <code>/auth &lt;admin password&gt;</code> in this chat to pair your Telegram account.';
+
+  // ---------- Maintenance Mode ----------
+  async function showMaintenance(chatId, messageId, prefix) {
+    const mt = loadBoard().maintenance;
+    const text = (prefix ? prefix + '\n\n' : '') + '🛠 <b>Maintenance Mode</b>\n\n' +
+      '📌 <b>Status:</b> ' + (mt.enabled ? '🔴 ON — External app access is temporarily disabled for normal users' : '🟢 OFF — External app is live for all users') + '\n\n' +
+      '💬 <b>Maintenance Message:</b>\n' + esc(mt.message) + '\n\n' +
+      'The Admin Telegram Board stays accessible while maintenance is ON. The setting is saved in the board database and survives restarts.';
+    const kb = [
+      [btn(mt.enabled ? '🟢 Turn OFF (Go Live)' : '🛑 Turn ON (Maintenance)', 'maint:tog'), btn('✏️ Change Message', 'maint:msg')],
+      [btn('🔄 Refresh', 'm:maint'), btn('🏠 Main Menu', 'home')]
+    ];
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+
+  // ---------- Resellers (board database) ----------
+  function resellerLine(r) {
+    return '🆔 <code>' + esc(r.telegramId) + '</code> — 💰 Credits: <b>' + (r.credits || 0) + '</b> • 📅 Day Keys: <b>' + (r.dayKeys || 0) + '</b> • ⏱ Hour Keys: <b>' + (r.hourKeys || 0) + '</b>';
+  }
+  async function showResellers(chatId, messageId, prefix) {
+    const b = loadBoard();
+    const text = (prefix ? prefix + '\n\n' : '') + '🏪 <b>Resellers Manager</b>\n\n' +
+      'Registered resellers: <b>' + b.resellers.length + '</b>\n' +
+      'Manage reseller IDs, credits and key allocations from the board database.';
+    const kb = [
+      [btn('➕ Add Reseller', 'rs:add'), btn('📋 List Resellers', 'rs:list')],
+      [btn('📅 Add Day Keys', 'rs:day'), btn('⏱ Add Hour Keys', 'rs:hour')],
+      [btn('💰 Add Credits', 'rs:credit'), btn('🗑 Remove Reseller', 'rs:rm')],
+      [btn('🧪 Test Reseller View', 'rs:test'), btn('◀ Back to Admin', 'home')]
+    ];
+    if (messageId) await edit(chatId, messageId, text, kb); else await send(chatId, text, kb);
+  }
+  function findReseller(tgId) {
+    return loadBoard().resellers.find((r) => String(r.telegramId) === String(tgId)) || null;
   }
 
   // ---------- Update handlers ----------
@@ -1016,7 +688,10 @@ function start(ctx) {
     const lowered = raw.toLowerCase();
     const command = lowered.startsWith('/') ? lowered.split(/\s+/)[0].split('@')[0] : '';
 
-    if (command === '/id') { await send(chatId, `Your Telegram ID: <code>${esc(userId)}</code>\nChat ID: <code>${esc(chatId)}</code>`); return; }
+    if (command === '/id') {
+      await send(chatId, 'Your Telegram ID: <code>' + esc(userId) + '</code>\nChat ID: <code>' + esc(chatId) + '</code>');
+      return;
+    }
     if (command === '/auth') {
       const pass = raw.split(/\s+/).slice(1).join(' ').trim();
       if (!pass) { await send(chatId, 'Usage: <code>/auth &lt;admin password&gt;</code>'); return; }
@@ -1026,13 +701,13 @@ function start(ctx) {
         ctx.saveDb();
         return;
       }
-      const db = ctx.getDb();
-      if (!db.telegram) db.telegram = { adminIds: [] };
-      if (!db.telegram.adminIds.map(String).includes(userId)) db.telegram.adminIds.push(userId);
-      ctx.logActivity('global', 'admin:telegram', 'tg_admin_auth', 'telegram:' + userId, 'Telegram admin paired via /auth');
+      const b = loadBoard();
+      if (!b.admins.map(String).includes(userId)) b.admins.push(userId);
+      saveBoard();
+      ctx.logActivity('global', 'admin:telegram', 'tg_admin_auth', 'telegram:' + userId, 'Telegram admin paired via /auth (Admin Board)');
       ctx.saveDb();
-      await send(chatId, '✅ <b>Authenticated</b> — you are now an admin of this bot.');
-      await showMain(chatId, null, true);
+      await send(chatId, '✅ <b>Authenticated</b> — welcome to the MRCY External Admin Board.');
+      await showHome(chatId, null, true);
       return;
     }
     if (!isAdmin(userId)) {
@@ -1040,145 +715,150 @@ function start(ctx) {
       return;
     }
     if (command === '/logout' || command === '/unauth') {
-      const db = ctx.getDb();
-      if (isEnvAdmin(userId)) { await send(chatId, 'This account is fixed via TELEGRAM_ADMIN_IDS (env) and cannot be unbound here.'); return; }
-      if (db.telegram) db.telegram.adminIds = (db.telegram.adminIds || []).filter((x) => String(x) !== userId);
-      ctx.logActivity('global', 'admin:telegram', 'tg_admin_logout', 'telegram:' + userId, 'Telegram admin unpaired');
+      if (isEnvAdmin(userId)) { await send(chatId, 'This account is fixed via TELEGRAM_ADMIN_IDS (env) and cannot be removed here.'); return; }
+      const b = loadBoard();
+      b.admins = b.admins.map(String).filter((x) => x !== userId);
+      saveBoard();
+      ctx.logActivity('global', 'admin:telegram', 'tg_admin_logout', 'telegram:' + userId, 'Telegram admin unpaired (Admin Board)');
       ctx.saveDb();
       clearSession(userId);
-      await send(chatId, '✅ This Telegram account has been unpaired from the bot.');
+      await send(chatId, '✅ This Telegram account has been unpaired from the admin board.');
       return;
     }
-    if (command === '/cancel') { clearSession(userId); await send(chatId, 'Cancelled.', [[btn('🏠 Main Menu', 'menu:main')]]); return; }
+    if (command === '/cancel') {
+      clearSession(userId);
+      await send(chatId, 'Cancelled.', HOME_ROW);
+      return;
+    }
     if (command === '/start' || command === '/menu' || command === '/help') {
       clearSession(userId);
       if (command === '/help') {
-        await send(chatId, '⚡ <b>MRCY EXTERNAL — CONTROL PANEL</b>\n\n/start — open main menu\n/gen — generate keys\n/keys — manage keys\n/options — edit options\n/slots — manage slots\n/auth &lt;password&gt; — pair this account\n/logout — unpair this account\n/cancel — cancel current input\n/id — show your Telegram ID');
+        await send(chatId, '⚡ <b>MRCY External — Admin Board</b>\n\n/start — open admin dashboard\n/gen — generate keys\n/keys — manage keys\n/slots — manage slots\n/options — edit option names\n/downloads — download slot files\n/channel — channel link\n/maintenance — maintenance mode\n/resellers — resellers manager\n/auth &lt;password&gt; — pair this account\n/logout — unpair this account\n/cancel — cancel current input\n/id — show your Telegram ID');
         return;
       }
-      await showMain(chatId, null, true);
+      await showHome(chatId, null, true);
       return;
     }
-    if (command === '/stats') { clearSession(userId); await showStats(chatId, null); return; }
-    if (command === '/keys') { clearSession(userId); await showKeys(chatId, null, 'all', 0); return; }
-    if (command === '/users' || command === '/devices') { clearSession(userId); await showUsers(chatId, null, 0); return; }
-    if (command === '/resellers') { clearSession(userId); await showResellersPanel(chatId, null); return; }
-    if (command === '/content' || command === '/options' || command === '/editoptions') { clearSession(userId); await showOptionsVersions(chatId, null); return; }
-    if (command === '/ipas') { clearSession(userId); await showIpaPanels(chatId, null); return; }
-    if (command === '/activity') { clearSession(userId); await showActivity(chatId, null, 0); return; }
-    if (command === '/admins') { clearSession(userId); await showAdmins(chatId, null, userId); return; }
-    if (command === '/gen') { clearSession(userId); await showGenHub(chatId, null); return; }
-    if (command === '/slots') { clearSession(userId); await showSlotCategories(chatId, null); return; }
-    if (command === '/newreseller') { clearSession(userId); await send(chatId, 'Choose panel for the new reseller:', [[btn('📱 3105 Panel', 'rsnew:3105'), btn('📱 3106 Panel', 'rsnew:3106')], CANCEL_ROW]); return; }
-    if (command === '/pricing') { clearSession(userId); await showPricingPanel(chatId, null); return; }
-    if (command === '/key') {
-      const arg = raw.split(/\s+/)[1] || '';
-      if (!arg) { await send(chatId, 'Usage: <code>/key &lt;LICENSE-KEY&gt;</code>'); return; }
-      await showKey(chatId, null, arg);
+    if (command === '/gen') {
+      clearSession(userId);
+      setSession(userId, 'gen', 'menu', {});
+      await send(chatId, genAskText(''), genDurationKeyboard(false));
       return;
     }
+    if (command === '/keys') {
+      clearSession(userId);
+      setSession(userId, 'key_search', '', {});
+      await send(chatId, '🗝 <b>Manage Keys</b>\n\nPlease Send Your Key:', [CANCEL_ROW]);
+      return;
+    }
+    if (command === '/slots') { clearSession(userId); await showSlotsList(chatId, null, 0); return; }
+    if (command === '/options' || command === '/content') { clearSession(userId); await showOptionNames(chatId, null, 0); return; }
+    if (command === '/downloads') { clearSession(userId); await showDownloadFiles(chatId, null, 0); return; }
+    if (command === '/channel') { clearSession(userId); await showChannel(chatId, null); return; }
+    if (command === '/maintenance') { clearSession(userId); await showMaintenance(chatId, null); return; }
+    if (command === '/resellers') { clearSession(userId); await showResellers(chatId, null); return; }
 
     // Active session input?
     const s = getSession(userId);
-    if (s) { touch(userId); if (await handleSessionInput(msg, s, chatId, userId)) return; }
+    if (s) {
+      touch(userId);
+      if (msg.document) { if (await handleDocument(msg, s, chatId, userId)) return; }
+      else if (await handleSessionInput(s, chatId, userId, raw)) return;
+    }
+    if (msg.document) {
+      await send(chatId, '📎 No upload is in progress.\nOpen a slot and tap <b>📤 Upload File</b> first.', HOME_ROW);
+      return;
+    }
     if (raw.startsWith('/')) { await send(chatId, 'Unknown command. Use /menu.'); return; }
-    await send(chatId, 'Use /menu to open the control center.', [[btn('🏠 Main Menu', 'menu:main')]]);
+    await send(chatId, 'Use /menu to open the Admin Dashboard.', HOME_ROW);
   }
 
   async function handleDocument(msg, s, chatId, userId) {
     const doc = msg.document;
     const fileSize = Number(doc.file_size) || 0;
-    if (s.flow === 'feat_add') {
-      if (s.step !== 'file') return false;
-      if (fileSize > 20 * 1024 * 1024) { await send(chatId, '❌ File is larger than the 20 MB Telegram bot limit.', [[btn('✖ Cancel', 'c:cancel')]]); return true; }
-      try {
-        await send(chatId, '📥 Downloading feature file…');
-        const gf = await api('getFile', { file_id: doc.file_id });
-        if (!gf.ok) throw new Error(gf.description || 'getFile failed');
-        const id = 'f_' + require('crypto').randomBytes(6).toString('hex');
-        const origName = String(doc.file_name || 'feature.3105');
-        const fileName = ctx.featureStoredName(s.data.ed, id, origName);
-        const size = await downloadToFile(gf.result.file_path, path.join(ctx.FILES_DIR, fileName));
-        s.data.fid = id; s.data.fileName = fileName; s.data.size = size; s.step = 'desc';
-        const meta = catMeta(s.data.sec);
-        await send(chatId, '✅ File uploaded (' + (size / 1024).toFixed(1) + ' KB)\n📎 <code>' + esc(fileName) + '</code>\n\n📝 Step 3/4 — Send the <b>Feature Description</b> (or <code>-</code> to skip):\n' + meta.icon + ' ' + meta.title + ' • Version ' + s.data.ed + ' • ' + (s.data.g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'), [CANCEL_ROW]);
-      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Main Menu', 'menu:main')]]); }
+    if (s.flow !== 'slot_upload') {
+      if (s.flow === 'slot_new' || s.flow === 'slot_edit') {
+        await send(chatId, 'Please send text, not a file.', [CANCEL_ROW]);
+        return true;
+      }
+      return false;
+    }
+    if (fileSize > 20 * 1024 * 1024) {
+      await send(chatId, '❌ File is larger than the 20 MB Telegram bot download limit.', [CANCEL_ROW]);
       return true;
     }
-    if (s.flow === 'feat_edit') {
-      if (s.step !== 'file') return false;
-      if (fileSize > 20 * 1024 * 1024) { await send(chatId, '❌ File is larger than the 20 MB Telegram bot limit.', [[btn('✖ Cancel', 'c:cancel')]]); return true; }
-      try {
-        const d = s.data;
-        const f = findFeatureById(d.ed, d.sec, d.g, d.fid);
-        if (!f) { clearSession(userId); await send(chatId, 'Feature not found.'); return true; }
-        await send(chatId, '📥 Downloading new file…');
-        const gf = await api('getFile', { file_id: doc.file_id });
-        if (!gf.ok) throw new Error(gf.description || 'getFile failed');
-        const fileName = ctx.featureStoredName(d.ed, f.id, String(doc.file_name || f.fileName || 'feature.3105'));
-        const size = await downloadToFile(gf.result.file_path, path.join(ctx.FILES_DIR, fileName));
-        f.fileName = fileName; f.size = size; f.updatedAt = ctx.nowIso();
-        ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
-        ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, `${d.g}/${d.sec} • file replaced ${fileName}`);
-        ctx.saveDb(); clearSession(userId);
-        await send(chatId, '✅ File replaced.\n\n' + featureDetailText(f, d.ed, d.sec, d.g), featureDetailKeyboard(d.ed, d.sec, d.g, f.id));
-      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Main Menu', 'menu:main')]]); }
-      return true;
+    const d = s.data;
+    const f = findFeatureById(d.ed, d.sec, d.g, d.fid);
+    if (!f) { clearSession(userId); await send(chatId, '❌ Slot not found. It may have been deleted.', [[btn('📂 Manage Slots', 'm:slots')], HOME_ROW]); return true; }
+    try {
+      await send(chatId, '📥 Uploading slot file…');
+      const gf = await api('getFile', { file_id: doc.file_id });
+      if (!gf.ok) throw new Error(gf.description || 'getFile failed');
+      const oldFile = f.fileName;
+      const origName = String(doc.file_name || 'slot.bin');
+      const fileName = ctx.featureStoredName(d.ed, f.id, origName);
+      const size = await downloadToFile(gf.result.file_path, path.join(ctx.FILES_DIR, fileName));
+      f.fileName = fileName;
+      f.size = size;
+      f.updatedAt = ctx.nowIso();
+      ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
+      if (oldFile && oldFile !== fileName && slotFileRefs(oldFile) === 1) {
+        try { fs.unlinkSync(path.join(ctx.FILES_DIR, oldFile)); } catch (e) {}
+      }
+      ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, d.g + '/' + d.sec + ' • file uploaded ' + fileName + ' (' + (size / 1024).toFixed(1) + ' KB)');
+      ctx.saveDb();
+      clearSession(userId);
+      await showSlot(chatId, null, d.ed, d.sec, d.g, f.id, '✅ <b>File uploaded</b> — ' + (size / 1024).toFixed(1) + ' KB');
+    } catch (err) {
+      clearSession(userId);
+      await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('◀ Back to Slots', 'm:slots')], HOME_ROW]);
     }
-    if (s.flow === 'ipa_upload') {
-      if (!/\.ipa$/i.test(doc.file_name || '')) { await send(chatId, '❌ File must be an .ipa.', [[btn('✖ Cancel', 'c:cancel')]]); return true; }
-      if (fileSize > 20 * 1024 * 1024) { await send(chatId, '❌ Telegram Bot API only lets bots download files up to 20 MB.\nSend a direct http(s) URL to the .ipa instead (I will fetch it server-side).', [[btn('✖ Cancel', 'c:cancel')]]); return true; }
-      try {
-        await send(chatId, '📥 Downloading IPA…');
-        const gf = await api('getFile', { file_id: doc.file_id });
-        if (!gf.ok) throw new Error(gf.description || 'getFile failed');
-        const { ed, g, version, notes } = s.data;
-        const fileName = ctx.ipaStoredName(ed, g, doc.file_name || ('MRCY-' + ed + '-' + g + '.ipa'));
-        const size = await downloadToFile(gf.result.file_path, path.join(ctx.FILES_DIR, fileName));
-        const e = ctx.getDb().editions[ed];
-        e.ipas[g] = { game: g, fileName, version, notes, size, enabled: true, updatedAt: ctx.nowIso() };
-        ctx.logActivity(ed, 'admin:telegram', 'ipa_upload', ed + '/' + g, `${fileName} • v${version} • ${(size / 1048576).toFixed(1)} MB`);
-        ctx.saveDb(); clearSession(userId);
-        await send(chatId, `✅ IPA uploaded to ${ed} panel (${g}).`, [[btn('📱 IPA Panel', `ipa:panel:${ed}`), btn('🏠 Main Menu', 'menu:main')]]);
-      } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Main Menu', 'menu:main')]]); }
-      return true;
-    }
-    return false;
+    return true;
   }
 
-  async function handleSessionInput(msg, s, chatId, userId) {
-    if (msg.document) return handleDocument(msg, s, chatId, userId);
-    const text = (msg.text || '').trim();
+  async function handleSessionInput(s, chatId, userId, text) {
     if (!text || text.startsWith('/')) return false;
     const d = s.data;
     const db = ctx.getDb();
-    const bad = async (text) => { await send(chatId, text, [[btn('✖ Cancel', 'c:cancel')]]); return true; };
+    const bad = async (msg) => { await send(chatId, msg, [CANCEL_ROW]); return true; };
 
-    // ----- Manage Keys: search by key -----
+    // ----- Manage Keys: search -----
     if (s.flow === 'key_search') {
-      const rawKey = String(text || '').trim();
-      if (!rawKey) return bad('Send the license key to search:');
+      const rawKey = String(text).trim();
       const k = findKey(rawKey);
       clearSession(userId);
       if (!k) {
-        await send(chatId, '❌ <b>Key not found</b>\n\nNo key matches <code>' + esc(ctx.normalizeKey(rawKey) || rawKey) + '</code> in the database.\nCheck the key and try again.', [
-          [btn('🔍 Search Again', 'mkeys:search')],
-          [btn('🗂 Manage Keys', 'mkeys'), btn('🏠 Main Menu', 'menu:main')]
+        await send(chatId, '❌ <b>Key Not Found</b>\n\nNo key matches <code>' + esc(ctx.normalizeKey(rawKey) || rawKey) + '</code> in the database.\nCheck the key and try again.', [
+          [btn('🔍 Search Again', 'm:keys')],
+          HOME_ROW
         ]);
         return true;
       }
-      await send(chatId, keyMgmtText(k), keyMgmtKeyboard(k));
+      await send(chatId, keyPanelText(k), keyPanelKeyboard(k));
       return true;
     }
 
-    // ----- Generate keys (duration → count → note, or custom name → duration) -----
+    // ----- Manage Keys: plus / reduce time amount -----
+    if (s.flow === 'key_amount') {
+      const amt = parseInt(text, 10);
+      if (!Number.isFinite(amt) || amt <= 0 || amt > 100000) return bad('Enter a valid positive number.');
+      const k = findKey(d.key);
+      clearSession(userId);
+      if (!k) { await send(chatId, '❌ Key Not Found.', HOME_ROW); return true; }
+      const err = performKeyDuration(k, d.action, amt, d.unit);
+      if (err) { await send(chatId, '⚠️ ' + esc(err), HOME_ROW); return true; }
+      await send(chatId, '✅ <b>Key ' + (d.action === 'reduce' ? 'reduced' : 'extended') + '</b> by ' + amt + ' ' + esc(d.unit) + '.\n\n' + keyPanelText(k), keyPanelKeyboard(k));
+      return true;
+    }
+
+    // ----- Generate keys -----
     if (s.flow === 'gen') {
       if (s.step === 'custom_name') {
         const custom = String(ctx.normalizeKey(text) || '').trim();
         if (!/^[A-Z0-9][A-Z0-9._-]{3,39}$/.test(custom)) return bad('Send a valid key name (4–40 chars: letters, numbers, . _ - only).\nExample: <code>MRCY-VIP-2026</code>');
         if (db.keys.some((k) => k.key === custom)) return bad('This key name already exists. Send a different name.');
         d.customName = custom;
-        await send(chatId, genAskDurationText(custom), genDurationKeyboard(true));
+        await send(chatId, genAskText(custom), genDurationKeyboard(true));
         return true;
       }
       if (s.step === 'hours' || s.step === 'days') {
@@ -1206,262 +886,146 @@ function start(ctx) {
       }
       return false;
     }
-    // ----- Key amount (extend / reduce) -----
-    if (s.flow === 'key_amount') {
-      const amt = parseInt(text, 10);
-      if (!Number.isFinite(amt) || amt <= 0 || amt > 100000) return bad('Enter a valid positive number.');
-      const k = findKey(d.key);
-      if (!k) { clearSession(userId); await send(chatId, 'Key not found.', [[btn('🏠 Main Menu', 'menu:main')]]); return true; }
-      const err = performKeyDuration(k, d.action, amt, d.unit);
+
+    // ----- Add New Slot: slot name -----
+    if (s.flow === 'slot_new' && s.step === 'name') {
+      if (text.length < 2) return bad('Slot name is too short. Send the Slot Name:');
+      d.name = text.slice(0, 60);
+      s.step = 'category';
+      await send(chatId, '➕ <b>Add New Slot</b>\n\n📌 Slot Name: <b>' + esc(d.name) + '</b>\n\n🗂 Step 2/4 — Select the <b>Category</b>:', [
+        [btn('🎯 AimBot', 'sncat:app'), btn('🔮 Holograms', 'sncat:hologram')],
+        [btn('👕 Mode Skin', 'sncat:skin'), btn('⚡ Extras', 'sncat:extras')],
+        CANCEL_ROW
+      ]);
+      return true;
+    }
+
+    // ----- Slot: edit name / description -----
+    if (s.flow === 'slot_edit') {
+      const f = findFeatureById(d.ed, d.sec, d.g, d.fid);
       clearSession(userId);
-      if (err) { await send(chatId, '❌ ' + esc(err), [[btn('🏠 Main Menu', 'menu:main')]]); return true; }
-      await send(chatId, `✅ Key ${d.action === 'reduce' ? 'reduced' : 'extended'}.\n\n${keyDetailText(k)}`, keyDetailKeyboard(k));
+      if (!f) { await send(chatId, '❌ Slot not found.', [[btn('📂 Manage Slots', 'm:slots')], HOME_ROW]); return true; }
+      if (d.field === 'name') {
+        if (text.length < 2) { await send(chatId, 'Slot name is too short. Tap ✏️ Edit Name again.', [[btn('◀ Back to Slot', 'slot:' + d.ed + ':' + d.sec + ':' + d.g + ':' + f.id)], HOME_ROW]); return true; }
+        const oldName = f.name;
+        f.name = text.slice(0, 60);
+        f.updatedAt = ctx.nowIso();
+        const n = syncRename(f, d.sec, oldName);
+        ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
+        ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, d.g + '/' + d.sec + ' • renamed from ' + oldName + (n > 1 ? ' • synced ' + n + ' records' : ''));
+      } else {
+        f.subtitle = text === '-' ? '' : text.slice(0, 300);
+        f.updatedAt = ctx.nowIso();
+        ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
+        ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, d.g + '/' + d.sec + ' • description updated');
+      }
+      ctx.saveDb();
+      await showSlot(chatId, null, d.ed, d.sec, d.g, f.id, '✅ <b>Slot updated</b>');
       return true;
     }
 
-    // ----- Key expiry custom days -----
-    if (s.flow === 'key_expiry') {
-      const k = findKey(d.key);
-      if (!k) { clearSession(userId); await send(chatId, 'Key not found.'); return true; }
-      let nextIso;
-      if (text.toLowerCase() === 'expire now' || text === '0') nextIso = new Date(Date.now() - 5000).toISOString();
-      else {
-        const days = parseFloat(text);
-        if (!Number.isFinite(days)) return bad('Send number of days (e.g. 7 or 0.5), or "0" to expire now.');
-        nextIso = new Date(Date.now() + days * 86400000).toISOString();
-      }
-      k.expiresAt = nextIso;
-      ctx.syncSessionsForKey(k);
-      ctx.logKeyUsage(k, 'expiry_changed', 'Expiry set via Telegram to ' + nextIso.slice(0, 19).replace('T', ' '), 'admin:telegram');
-      ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_expiry', k.key, 'Expiry changed to ' + nextIso);
-      ctx.saveDb(); clearSession(userId);
-      await send(chatId, '✅ Expiry updated.\n\n' + keyDetailText(k), keyDetailKeyboard(k));
+    if (s.flow === 'slot_upload') {
+      await send(chatId, '📎 Please upload the slot file as a Telegram document (max 20 MB).', [CANCEL_ROW]);
       return true;
     }
 
-    // ----- Reseller create -----
-    if (s.flow === 'rsnew') {
-      const step = s.step;
-      if (step === 'username') {
-        const u = text.trim().toLowerCase();
-        if (!/^[a-z0-9_.-]{3,32}$/.test(u)) return bad('Username must be 3–32 chars: a-z, 0-9, . _ -');
-        const e = db.editions[d.ed];
-        if (e.resellers.some((r) => String(r.username).toLowerCase() === u)) return bad('Username already exists.');
-        d.username = u; s.step = 'password';
-        await send(chatId, 'Send a password (min 6 chars):'); return true;
-      }
-      if (step === 'password') {
-        if (text.length < 6) return bad('Password must be at least 6 characters.');
-        d.password = text; s.step = 'name';
-        await send(chatId, 'Send display name:'); return true;
-      }
-      if (step === 'name') {
-        d.name = text.slice(0, 60); s.step = 'credits';
-        await send(chatId, 'Starting credits? (e.g. 50)'); return true;
-      }
-      if (step === 'credits') {
-        const c = parseInt(text, 10);
-        if (!Number.isFinite(c) || c < 0) return bad('Enter a non-negative number.');
-        d.credits = c; s.step = 'durations';
-        await send(chatId, 'Allowed durations? (e.g. <code>hourly,weekly,monthly</code>):'); return true;
-      }
-      if (step === 'durations') {
-        const allowed = text.split(',').map((x) => x.trim().toLowerCase()).filter((x) => ['hourly', 'weekly', 'monthly'].includes(x));
-        if (!allowed.length) return bad('Use hourly, weekly and/or monthly.');
-        d.allowedDurations = allowed; s.step = 'batch';
-        await send(chatId, 'Max keys per batch? (1–100, default 10)'); return true;
-      }
-      if (step === 'batch') {
-        const b = parseInt(text, 10);
-        if (!Number.isFinite(b) || b < 1 || b > 100) return bad('Enter 1–100.');
-        d.batchLimit = b; s.step = 'maxKeys';
-        await send(chatId, 'Total key limit for this reseller? (0 = unlimited)'); return true;
-      }
-      if (step === 'maxKeys') {
-        const m = parseInt(text, 10);
-        if (!Number.isFinite(m) || m < 0) return bad('Enter 0 or a positive number.');
-        d.maxKeys = m; s.step = 'note';
-        await send(chatId, 'Note (optional, send <code>-</code> to skip):'); return true;
-      }
-      if (step === 'note') {
-        const crypto = require('crypto');
-        const e = db.editions[d.ed];
-        const salt = crypto.randomBytes(16).toString('hex');
-        const hash = crypto.scryptSync(d.password, salt, 32).toString('hex');
-        const r = {
-          id: ctx.newId('rs'), username: d.username, name: d.name || d.username, salt, passwordHash: hash,
-          credits: d.credits, usedCredits: 0, allowedDurations: d.allowedDurations, batchLimit: d.batchLimit, maxKeys: d.maxKeys,
-          status: 'active', note: text === '-' ? '' : text.slice(0, 120), createdAt: ctx.nowIso(), keysGenerated: 0, edition: d.ed
-        };
-        e.resellers.push(r);
-        if (r.credits > 0 && typeof ctx.recordTx === 'function') ctx.recordTx(e, r.id, 'credit_add', r.credits, r.credits, 'Initial credits', 'admin:telegram');
-        ctx.logActivity(d.ed, 'admin:telegram', 'reseller_create', r.username, `Created reseller • ${r.credits} credits • maxKeys ${r.maxKeys}`);
-        ctx.saveDb(); clearSession(userId);
-        await send(chatId, `✅ Reseller created.\n\n${resellerSummary(r)}`, [[btn('🏪 Resellers', `rsl:${d.ed}:0`), btn('🏠 Main Menu', 'menu:main')]]);
+    // ----- Edit Option Names -----
+    if (s.flow === 'opt_rename') {
+      const f = findFeatureById(d.ed, d.sec, d.g, d.fid);
+      clearSession(userId);
+      if (!f) { await send(chatId, '❌ Option not found.', [[btn('✏️ Edit Option Names', 'm:opts')], HOME_ROW]); return true; }
+      if (text.length < 2) { await send(chatId, 'Name is too short. Tap the option again from ✏️ Edit Option Names.', [[btn('✏️ Edit Option Names', 'm:opts')], HOME_ROW]); return true; }
+      const oldName = f.name;
+      f.name = text.slice(0, 60);
+      f.updatedAt = ctx.nowIso();
+      const n = syncRename(f, d.sec, oldName);
+      ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
+      ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, d.g + '/' + d.sec + ' • option name ' + oldName + ' → ' + f.name + (n > 1 ? ' • synced ' + n : ''));
+      ctx.saveDb();
+      await send(chatId, '✅ <b>Option name updated</b>\n\n' + esc(oldName) + ' → <b>' + esc(f.name) + '</b>\n' + catMeta(d.sec).icon + ' ' + catMeta(d.sec).title + ' • Version ' + d.ed + ' • ' + (d.g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + (n > 1 ? '\n🔁 Updated in ' + n + ' related menu slots automatically.' : ''), [
+        [btn('✏️ Edit Option Names', 'm:opts'), btn('🏠 Main Menu', 'home')]
+      ]);
+      return true;
+    }
+
+    // ----- Channel Link -----
+    if (s.flow === 'channel_set') {
+      const link = text.trim();
+      if (!/^https?:\/\/\S+$/i.test(link) || link.length > 400) return bad('Send a valid channel link starting with http:// or https://');
+      const b = loadBoard();
+      const old = b.channelLink;
+      b.channelLink = link;
+      saveBoard();
+      ctx.logActivity('global', 'admin:telegram', 'board_channel', 'channel', 'Channel link updated: ' + link);
+      ctx.saveDb();
+      clearSession(userId);
+      await showChannel(chatId, null, '✅ <b>Channel link updated</b>\nOld: <code>' + esc(old) + '</code>');
+      return true;
+    }
+
+    // ----- Maintenance message -----
+    if (s.flow === 'maint_msg') {
+      const b = loadBoard();
+      b.maintenance.message = text === '-' ? DEFAULT_MAINT_MSG : text.slice(0, 300);
+      saveBoard();
+      ctx.logActivity('global', 'admin:telegram', 'board_maintenance', 'maintenance', 'Maintenance message updated');
+      ctx.saveDb();
+      clearSession(userId);
+      await showMaintenance(chatId, null, '✅ <b>Maintenance message updated</b>');
+      return true;
+    }
+
+    // ----- Resellers board flows -----
+    if (s.flow === 'rs_board') {
+      const b = loadBoard();
+      if (s.step === 'add_id') {
+        const id = text.trim();
+        if (!/^\d{5,15}$/.test(id)) return bad('Send a valid numeric Telegram User ID.');
+        if (findReseller(id)) return bad('A reseller with this Telegram ID already exists.');
+        const r = { id: 'r_' + crypto.randomBytes(4).toString('hex'), telegramId: id, name: 'Reseller ' + id.slice(-4), credits: 0, dayKeys: 0, hourKeys: 0, createdAt: ctx.nowIso() };
+        b.resellers.push(r);
+        saveBoard();
+        ctx.logActivity('global', 'admin:telegram', 'reseller_board_add', id, 'Reseller added to Admin Board');
+        ctx.saveDb();
+        clearSession(userId);
+        await send(chatId, '✅ <b>Reseller added</b>\n\n' + resellerLine(r), [[btn('🏪 Resellers', 'm:rsl')], HOME_ROW]);
         return true;
       }
-      return false;
-    }
-
-    // ----- Reseller field edit -----
-    if (s.flow === 'rs_input') {
-      const e = db.editions[d.ed];
-      const r = e.resellers.find((x) => x.id === d.id);
-      if (!r) { clearSession(userId); await send(chatId, 'Reseller not found.'); return true; }
-      const field = d.field;
-      let err = null;
-      if (field === 'name') r.name = text.slice(0, 60);
-      else if (field === 'user') {
-        const u = text.trim().toLowerCase();
-        if (!/^[a-z0-9_.-]{3,32}$/.test(u)) err = 'Username must be 3–32 chars: a-z, 0-9, . _ -';
-        else if (e.resellers.some((x) => x.id !== r.id && String(x.username).toLowerCase() === u)) err = 'Username already exists.';
-        else r.username = u;
-      } else if (field === 'note') r.note = text === '-' ? '' : text.slice(0, 120);
-      else if (field === 'add' || field === 'sub') {
-        const amt = Math.abs(parseInt(text, 10));
-        if (!Number.isFinite(amt) || amt <= 0) err = 'Enter a positive number.';
-        else if (field === 'sub' && (r.credits || 0) - amt < 0) err = 'Not enough credits to deduct.';
-        else {
-          const signed = field === 'add' ? amt : -amt;
-          r.credits = (r.credits || 0) + signed;
-          ctx.recordTx(e, r.id, signed > 0 ? 'credit_add' : 'credit_remove', signed, r.credits, 'Telegram ' + (signed > 0 ? 'top-up' : 'deduction'), 'admin:telegram');
-          ctx.logActivity(d.ed, 'admin:telegram', signed > 0 ? 'reseller_credit_add' : 'reseller_credit_remove', r.username, (signed > 0 ? '+' : '') + signed + ' credits • balance ' + r.credits);
-        }
-      } else if (field === 'dur') {
-        const arr = text.split(',').map((x) => x.trim().toLowerCase()).filter((x) => ['hourly', 'weekly', 'monthly'].includes(x));
-        if (!arr.length) err = 'Use hourly, weekly and/or monthly.';
-        else r.allowedDurations = arr;
-      } else if (field === 'batch') {
-        const b = parseInt(text, 10);
-        if (!Number.isFinite(b) || b < 1 || b > 100) err = 'Enter 1–100.';
-        else r.batchLimit = b;
-      } else if (field === 'max') {
-        const m = parseInt(text, 10);
-        if (!Number.isFinite(m) || m < 0) err = 'Enter 0 (unlimited) or positive number.';
-        else r.maxKeys = m;
-      } else if (field === 'pass') {
-        if (text.length < 6) err = 'Password must be at least 6 characters.';
-        else {
-          const crypto = require('crypto');
-          const salt = crypto.randomBytes(16).toString('hex');
-          r.salt = salt; r.passwordHash = crypto.scryptSync(text, salt, 32).toString('hex');
-        }
-      }
-      if (err) return bad(err);
-      ctx.logActivity(d.ed, 'admin:telegram', 'reseller_update', r.username, 'Updated ' + field);
-      ctx.saveDb(); clearSession(userId);
-      await send(chatId, `✅ Reseller updated.\n\n${resellerSummary(r)}`, [[btn('◀ Reseller', `rs:${d.ed}:${r.id}`), btn('🏠 Main Menu', 'menu:main')]]);
-      return true;
-    }
-
-    // ----- New feature: 1. Name → 2. File → 3. Description → 4. Confirm & Save -----
-    if (s.flow === 'feat_add') {
-      if (s.step === 'name') {
-        if (text.length < 2) return bad('Feature name is too short. Send the Feature Name:');
-        d.name = text.slice(0, 80); s.step = 'file';
-        await send(chatId, '📎 Step 2/4 — Upload the <b>Feature File</b> as a Telegram document (any file, max 20 MB):\n' + catMeta(d.sec).icon + ' ' + catMeta(d.sec).title + ' • Version ' + d.ed + ' • ' + (d.g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'), [CANCEL_ROW]);
+      if (s.step === 'target') {
+        const id = text.trim();
+        const r = findReseller(id);
+        if (!r) return bad('Reseller not found. Send a registered Telegram User ID:');
+        s.step = 'amount';
+        s.data.rid = r.telegramId;
+        const label = s.data.field === 'dayKeys' ? 'Day Keys' : s.data.field === 'hourKeys' ? 'Hour Keys' : 'Credits';
+        await send(chatId, '🆔 Reseller: <code>' + esc(r.telegramId) + '</code>\n\nHow many <b>' + label + '</b> do you want to add? Send a number (1–100000):', [CANCEL_ROW]);
         return true;
       }
-      if (s.step === 'file') { await send(chatId, 'Please upload the Feature File as a Telegram document.', [CANCEL_ROW]); return true; }
-      if (s.step === 'desc') {
-        d.desc = text === '-' ? '' : text.slice(0, 300); s.step = 'confirm';
-        const meta = catMeta(d.sec);
-        const lines = ['📋 <b>Feature Preview — Confirm &amp; Save</b>', ''];
-        lines.push('📌 <b>Name:</b> ' + esc(d.name));
-        lines.push('📝 <b>Description:</b> ' + esc(d.desc || '(no description)'));
-        lines.push('📎 <b>File:</b> ✅ Uploaded • <code>' + esc(d.fileName) + '</code> • ' + (Number(d.size) / 1024).toFixed(1) + ' KB');
-        lines.push('📂 <b>Slot:</b> ' + meta.icon + ' ' + meta.title + ' • Version ' + d.ed + ' • ' + (d.g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'));
-        lines.push('🔓 <b>Status:</b> Unlocked — visible in External app');
-        lines.push('', 'Press <b>✅ Confirm &amp; Save</b> to publish this feature, or ✖ Cancel.');
-        await send(chatId, lines.join('\n'), [
-          [btn('✅ Confirm & Save', 'faddsave:' + d.ed + ':' + d.sec + ':' + d.g)],
-          [CANCEL_ROW]
+      if (s.step === 'amount') {
+        const amt = parseInt(text, 10);
+        if (!Number.isFinite(amt) || amt < 1 || amt > 100000) return bad('Enter a number between 1 and 100000.');
+        const r = findReseller(s.data.rid);
+        clearSession(userId);
+        if (!r) { await send(chatId, '❌ Reseller not found.', [[btn('🏪 Resellers', 'm:rsl')], HOME_ROW]); return true; }
+        r[s.data.field] = (Number(r[s.data.field]) || 0) + amt;
+        saveBoard();
+        const label = s.data.field === 'dayKeys' ? 'Day Keys' : s.data.field === 'hourKeys' ? 'Hour Keys' : 'Credits';
+        ctx.logActivity('global', 'admin:telegram', 'reseller_board_update', r.telegramId, '+' + amt + ' ' + label);
+        ctx.saveDb();
+        await send(chatId, '✅ <b>' + amt + ' ' + label + ' added</b>\n\n' + resellerLine(r), [[btn('🏪 Resellers', 'm:rsl')], HOME_ROW]);
+        return true;
+      }
+      if (s.step === 'rm_id') {
+        const id = text.trim();
+        const r = findReseller(id);
+        clearSession(userId);
+        if (!r) { await send(chatId, '❌ Reseller not found.', [[btn('🏪 Resellers', 'm:rsl')], HOME_ROW]); return true; }
+        await send(chatId, '🗑 <b>Remove Reseller</b>\n\n' + resellerLine(r) + '\n\nRemove this reseller permanently?', [
+          [btn('✅ Yes, remove', 'rs:rmc:' + r.telegramId), btn('✖ Cancel', 'm:rsl')]
         ]);
         return true;
       }
-      if (s.step === 'confirm') { await send(chatId, 'Press ✅ Confirm & Save to publish, or ✖ Cancel.', [[btn('✅ Confirm & Save', 'faddsave:' + d.ed + ':' + d.sec + ':' + d.g)], CANCEL_ROW]); return true; }
       return false;
-    }
-    if (s.flow === 'feat_edit') {
-      const f = findFeatureById(d.ed, d.sec, d.g, d.fid);
-      if (!f) { clearSession(userId); await send(chatId, 'Feature not found.'); return true; }
-      if (s.step === 'name') { f.name = text.slice(0, 80); }
-      else if (s.step === 'desc') { f.subtitle = text === '-' ? '' : text.slice(0, 300); }
-      else if (s.step === 'file') { await send(chatId, 'Please send the new file as a Telegram document.', [CANCEL_ROW]); return true; }
-      else return false;
-      f.updatedAt = ctx.nowIso();
-      ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
-      ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, `${d.g}/${d.sec} • edited ${s.step}`);
-      ctx.saveDb(); clearSession(userId);
-      await send(chatId, '✅ Feature updated.\n\n' + featureDetailText(f, d.ed, d.sec, d.g), featureDetailKeyboard(d.ed, d.sec, d.g, f.id));
-      return true;
-    }
-
-    // ----- IPA upload (version → notes → document/url) -----
-    if (s.flow === 'ipa_upload') {
-      if (s.step === 'version') { d.version = text.slice(0, 30); s.step = 'notes'; await send(chatId, 'Send release notes (or <code>-</code> to skip):'); return true; }
-      if (s.step === 'notes') { d.notes = text === '-' ? '' : text.slice(0, 300); s.step = 'file'; await send(chatId, 'Now send the .ipa as a document (≤20 MB) or paste a direct http(s) URL to the .ipa:'); return true; }
-      if (s.step === 'file') {
-        if (!/^https?:\/\//i.test(text)) { await send(chatId, 'Please send an .ipa document or a direct http(s) URL.'); return true; }
-        try {
-          await send(chatId, '📥 Downloading IPA on the server…');
-          const { ed, g, version, notes } = d;
-          const fileName = ctx.ipaStoredName(ed, g, decodeURIComponent(text.split('?')[0].split('/').pop() || ('MRCY-' + ed + '-' + g + '.ipa')));
-          const finalPath = path.join(ctx.FILES_DIR, fileName);
-          const tmp = finalPath + '.part';
-          const size = await downloadURLToFile(text, tmp, 300 * 1024 * 1024);
-          fs.renameSync(tmp, finalPath);
-          const e = db.editions[ed];
-          e.ipas[g] = { game: g, fileName, version, notes, size, enabled: true, updatedAt: ctx.nowIso() };
-          ctx.logActivity(ed, 'admin:telegram', 'ipa_upload', ed + '/' + g, `${fileName} • v${version} • ${(size / 1048576).toFixed(1)} MB (URL)`);
-          ctx.saveDb(); clearSession(userId);
-          await send(chatId, `✅ IPA uploaded to ${ed} panel (${g}) from URL.`, [[btn('📱 IPA Panel', `ipa:panel:${ed}`), btn('🏠 Main Menu', 'menu:main')]]);
-        } catch (err) { clearSession(userId); await send(chatId, '❌ Upload failed: ' + esc(err.message || 'error'), [[btn('🏠 Main Menu', 'menu:main')]]); }
-        return true;
-      }
-      return false;
-    }
-
-    // ----- App update field -----
-    if (s.flow === 'au_input') {
-      const e = db.editions[d.ed];
-      const au = e.appUpdate || (e.appUpdate = { enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null });
-      const f = d.field;
-      let err = null;
-      if (f === 'version') au.version = text.slice(0, 20);
-      else if (f === 'build') { const b = parseInt(text, 10); if (!Number.isFinite(b) || b < 0) err = 'Enter a non-negative build number.'; else au.build = b; }
-      else if (f === 'notes') au.notes = text === '-' ? '' : text.slice(0, 300);
-      else if (f === 'url') au.url = text === '-' ? '' : text.slice(0, 400);
-      if (err) return bad(err);
-      au.updatedAt = ctx.nowIso();
-      ctx.logActivity(d.ed, 'admin:telegram', 'app_update_save', d.ed, 'v' + au.version + ' build ' + au.build + (au.enabled ? ' • enabled' : ' • disabled'));
-      ctx.saveDb(); clearSession(userId);
-      await send(chatId, '✅ App update setting saved.', [[btn('⬆️ Update Settings', `au:panel:${d.ed}`), btn('🏠 Main Menu', 'menu:main')]]);
-      return true;
-    }
-
-    // ----- Pricing field -----
-    if (s.flow === 'price_input') {
-      const v = parseInt(text, 10);
-      if (!Number.isFinite(v) || v < 0) return bad('Enter a non-negative number.');
-      const e = db.editions[d.ed];
-      e.pricing[d.field] = v;
-      ctx.logActivity(d.ed, 'admin:telegram', 'pricing_update', d.ed, 'hourly ' + e.pricing.hourly + ' • weekly ' + e.pricing.weekly + ' • monthly ' + e.pricing.monthly);
-      ctx.saveDb(); clearSession(userId);
-      await send(chatId, `✅ Pricing updated.\n\n💰 <b>${d.ed} Panel</b>\n• Hourly: ${e.pricing.hourly}\n• Weekly: ${e.pricing.weekly}\n• Monthly: ${e.pricing.monthly}`, [[btn('◀ Pricing', `pr:panel:${d.ed}`), btn('🏠 Main Menu', 'menu:main')]]);
-      return true;
-    }
-
-    // ----- Add admin by id -----
-    if (s.flow === 'admin_add') {
-      const id = text.replace(/[^0-9]/g, '');
-      if (!id) return bad('Send a numeric Telegram user ID.');
-      if (!db.telegram) db.telegram = { adminIds: [] };
-      if (!db.telegram.adminIds.map(String).includes(id)) db.telegram.adminIds.push(id);
-      ctx.logActivity('global', 'admin:telegram', 'tg_admin_add', 'telegram:' + id, 'Admin added via Telegram');
-      ctx.saveDb(); clearSession(userId);
-      await send(chatId, `✅ Admin <code>${esc(id)}</code> added. They can now use the bot (or send /auth &lt;password&gt;).`, [[btn('🛡 Admins', 'menu:admins'), btn('🏠 Main Menu', 'menu:main')]]);
-      return true;
     }
     return false;
   }
@@ -1476,89 +1040,32 @@ function start(ctx) {
     const data = String(q.data || '');
     const parts = data.split(':');
 
-    if (data === 'c:cancel') { const _s = getSession(userId); if (_s && _s.flow === 'feat_add' && _s.data && _s.data.fileName) { try { fs.unlinkSync(path.join(ctx.FILES_DIR, _s.data.fileName)); } catch (e) {} } clearSession(userId); await answer(q.id, 'Cancelled'); await showMain(chatId, messageId); return; }
     if (data === 'noop') { await answer(q.id, ''); return; }
+    if (data === 'c:cancel') { clearSession(userId); await answer(q.id, 'Cancelled'); await showHome(chatId, messageId); return; }
     if (!isAdmin(userId)) { await answer(q.id, 'Unauthorized'); await send(chatId, unauthText()); return; }
     await answer(q.id, '');
 
     try {
-      if (data === 'menu:main') { clearSession(userId); await showMain(chatId, messageId); return; }
-      if (data === 'main:gen') { clearSession(userId); await showGenHub(chatId, messageId); return; }
-      if (data === 'main:opts') { clearSession(userId); await showOptionsVersions(chatId, messageId); return; }
-      if (data === 'main:slots') { clearSession(userId); await showSlotCategories(chatId, messageId); return; }
-      if (parts[0] === 'sc') { clearSession(userId); await showSlotPanel(chatId, messageId, parts[1], parts[2] || '3106', parts[3] || 'normal'); return; }
-      if (parts[0] === 'flist') { clearSession(userId); await showFeatureList(chatId, messageId, parts[1], parts[2], parts[3]); return; }
-      if (parts[0] === 'fsave') { ctx.saveDb(); await showFeatureDetail(chatId, messageId, parts[1], parts[2], parts[3], parts[4]); return; }
-      if (data === 'mkeys') { clearSession(userId); await showManageKeys(chatId, messageId); return; }
-      if (data === 'mkeys:search') { clearSession(userId); setSession(userId, 'key_search', '', {}); await edit(chatId, messageId, '🔍 <b>Search / Manage Key</b>\n\nSend or paste the license key you want to manage:\n<code>MRCY-XXXX-XXXX-XXXX</code>', [CANCEL_ROW]); return; }
-      if (parts[0] === 'sl' && parts[1] && parts[2] && parts[3]) { clearSession(userId); await sendSlotPreview(chatId, parts[1], parts[2], parts[3]); await showCategory(chatId, messageId, parts[1], parts[2], parts[3]); return; }
-      if (data === 'menu:stats') { await showStats(chatId, messageId); return; }
-      if (parts[0] === 'km' || parts[0] === 'kmd') {
-        const isConfirm = parts[0] === 'kmd';
-        const act = parts[1];
-        const key = parts.slice(2).join(':');
-        const k = findKey(key);
-        if (!k) { await edit(chatId, messageId, '❌ <b>Key not found</b>\n\nNo matching key in the database. Tap 🔍 Search / Manage Key to try again.', [[btn('🔍 Search / Manage Key', 'mkeys:search')], [btn('🏠 Main Menu', 'menu:main')]]); return; }
-        if (!isConfirm) {
-          if (act === 'show') { await edit(chatId, messageId, keyMgmtText(k), keyMgmtKeyboard(k)); return; }
-          if (act === 'pause') {
-            k.status = 'disabled';
-            ctx.logKeyUsage(k, 'paused', 'Key paused via Telegram (access suspended)', 'admin:telegram');
-            ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_pause', k.key, 'Paused — access suspended via Manage Keys');
-            ctx.saveDb();
-            await edit(chatId, messageId, '⏸ <b>Key paused</b> — access suspended on 3105 &amp; 3106.\n\n' + keyMgmtText(k), keyMgmtKeyboard(k));
-            return;
-          }
-          if (act === 'resume') {
-            k.status = 'active';
-            ctx.logKeyUsage(k, 'resumed', 'Key resumed via Telegram (access restored)', 'admin:telegram');
-            ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_resume', k.key, 'Resumed — access restored via Manage Keys');
-            ctx.saveDb();
-            await edit(chatId, messageId, '▶️ <b>Key resumed</b> — access restored on 3105 &amp; 3106.\n\n' + keyMgmtText(k), keyMgmtKeyboard(k));
-            return;
-          }
-          if (act === 'reset' || act === 'delete') {
-            const isReset = act === 'reset';
-            await edit(chatId, messageId,
-              (isReset ? '🔄 <b>Reset Key</b>' : '🗑 <b>Delete Key</b>') + ' — <code>' + esc(k.key) + '</code>?\n\n' +
-              (isReset ? 'Device binding (HWID), activation and expiry will be cleared. The key can be activated again on any device.' : 'This permanently deletes the key. Any connected device loses access immediately.'),
-              [[btn(isReset ? '✅ Yes, reset key' : '✅ Yes, delete key', 'kmd:' + act + ':' + k.key), btn('✖ Cancel', 'km:show:' + k.key)]]);
-            return;
-          }
-          return;
-        }
-        if (act === 'reset') {
-          k.activatedAt = null; k.expiresAt = null; k.deviceId = null; k.lastUsedAt = null;
-          ctx.getDb().sessions = ctx.getDb().sessions.filter((ss) => ss.key !== k.key);
-          ctx.logKeyUsage(k, 'reset', 'Reset via Telegram (Manage Keys): device binding & expiry cleared', 'admin:telegram');
-          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_reset', k.key, 'Reset via Manage Keys — device binding & expiry cleared');
-          ctx.saveDb();
-          await edit(chatId, messageId, '✅ <b>Key reset</b> — device binding, activation and expiry cleared.\n\n' + keyMgmtText(k), keyMgmtKeyboard(k));
-          return;
-        }
-        if (act === 'delete') {
-          ctx.getDb().keys = ctx.getDb().keys.filter((x) => x.key !== k.key);
-          ctx.getDb().sessions = ctx.getDb().sessions.filter((ss) => ss.key !== k.key);
-          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_delete', k.key, 'Deleted via Manage Keys');
-          ctx.saveDb();
-          await edit(chatId, messageId, '🗑 Key <code>' + esc(k.key) + '</code> deleted permanently.\n\nConnected devices lost access immediately.', [
-            [btn('🔍 Search Another Key', 'mkeys:search'), btn('🗂 Manage Keys', 'mkeys')],
-            [btn('🏠 Main Menu', 'menu:main')]
-          ]);
-          return;
-        }
-        return;
-      }
-      if (data === 'menu:keys' || parts[0] === 'keys') { await showKeys(chatId, messageId, parts[0] === 'keys' ? (parts[1] || 'all') : 'all', parts[0] === 'keys' ? parts[2] : 0); return; }
-      if (parts[0] === 'key') { await showKey(chatId, messageId, parts.slice(1).join(':')); return; }
-      if (data === 'menu:users' || parts[0] === 'users') { await showUsers(chatId, messageId, parts[0] === 'users' ? parts[1] : 0); return; }
-      if (parts[0] === 'usr') { const k = findKey(parts.slice(1).join(':')); if (!k) return; await edit(chatId, messageId, '👤 <b>User / Device</b>\n\n' + keyDetailText(k), keyDetailKeyboard(k)); return; }
+      // ----- Navigation -----
+      if (data === 'home') { clearSession(userId); await showHome(chatId, messageId); return; }
+      if (data === 'm:gen') { clearSession(userId); setSession(userId, 'gen', 'menu', {}); await edit(chatId, messageId, genAskText(''), genDurationKeyboard(false)); return; }
+      if (data === 'm:keys') { clearSession(userId); setSession(userId, 'key_search', '', {}); await edit(chatId, messageId, '🗝 <b>Manage Keys</b>\n\nPlease Send Your Key:', [CANCEL_ROW]); return; }
+      if (data === 'm:slots') { clearSession(userId); await showSlotsList(chatId, messageId, 0); return; }
+      if (parts[0] === 'm' && parts[1] === 'slots' && parts[2] != null) { clearSession(userId); await showSlotsList(chatId, messageId, parts[2]); return; }
+      if (data === 'm:dl') { clearSession(userId); await showDownloadFiles(chatId, messageId, 0); return; }
+      if (parts[0] === 'm' && parts[1] === 'dl' && parts[2] != null) { clearSession(userId); await showDownloadFiles(chatId, messageId, parts[2]); return; }
+      if (data === 'm:opts') { clearSession(userId); await showOptionNames(chatId, messageId, 0); return; }
+      if (parts[0] === 'm' && parts[1] === 'opts' && parts[2] != null) { clearSession(userId); await showOptionNames(chatId, messageId, parts[2]); return; }
+      if (data === 'm:chan') { clearSession(userId); await showChannel(chatId, messageId); return; }
+      if (data === 'm:maint') { clearSession(userId); await showMaintenance(chatId, messageId); return; }
+      if (data === 'm:rsl') { clearSession(userId); await showResellers(chatId, messageId); return; }
 
-      // Keys generation (duration picker: 1h / 1d / 7d / 15d / 3d / 30d / custom hours / custom days / custom name)
+      // ----- Generate Keys -----
       if (parts[0] === 'gen') {
         if (parts[1] === 'start') {
           clearSession(userId);
-          await edit(chatId, messageId, genAskDurationText(''), genDurationKeyboard(false));
+          setSession(userId, 'gen', 'menu', {});
+          await edit(chatId, messageId, genAskText(''), genDurationKeyboard(false));
           return;
         }
         if (parts[1] === 'name') {
@@ -1578,7 +1085,7 @@ function start(ctx) {
             return;
           }
           const sec = genDurationSeconds(code);
-          if (!sec) { await edit(chatId, messageId, genAskDurationText(''), genDurationKeyboard(false)); return; }
+          if (!sec) { await edit(chatId, messageId, genAskText(''), genDurationKeyboard(false)); return; }
           setSession(userId, 'gen', 'count', { panel: '3106', durationSeconds: sec, customName: null });
           await edit(chatId, messageId, '🔑 <b>Generate MRCY Key</b>\n\nDuration: <b>' + fmtDuration(sec) + '</b>\nHow many keys? Send a number (1–50):', [CANCEL_ROW]);
           return;
@@ -1587,7 +1094,7 @@ function start(ctx) {
           const code = parts[2];
           const s = getSession(userId);
           if (!s || s.flow !== 'gen' || !s.data.customName) {
-            await edit(chatId, messageId, 'Session expired. Tap ✏️ Custom Name Key again.', [[btn('🔑 Generate Keys', 'gen:start')], [btn('🏠 Main Menu', 'menu:main')]]);
+            await edit(chatId, messageId, 'Session expired. Tap ✏️ Custom Name Key again or open /gen.', [[btn('🔑 Generate Keys', 'm:gen')], HOME_ROW]);
             return;
           }
           if (code === 'ch' || code === 'cd') {
@@ -1601,234 +1108,183 @@ function start(ctx) {
           await finishGenKeys(chatId, userId, s.data, 1);
           return;
         }
-        await edit(chatId, messageId, genAskDurationText(''), genDurationKeyboard(false));
+        await edit(chatId, messageId, genAskText(''), genDurationKeyboard(false));
         return;
       }
-      // Key actions
+
+      // ----- Manage Keys -----
+      if (parts[0] === 'kshow') {
+        const k = findKey(parts.slice(1).join(':'));
+        if (!k) { await edit(chatId, messageId, '❌ <b>Key Not Found</b>', [[btn('🔍 Search Again', 'm:keys')], HOME_ROW]); return; }
+        await edit(chatId, messageId, keyPanelText(k), keyPanelKeyboard(k));
+        return;
+      }
       if (parts[0] === 'kx') {
-        const key = parts.slice(1, -1).join(':');
         const act = parts[parts.length - 1];
+        const key = parts.slice(1, -1).join(':');
         const k = findKey(key);
-        if (!k) return;
+        if (!k) { await edit(chatId, messageId, '❌ <b>Key Not Found</b>', [[btn('🔍 Search Again', 'm:keys')], HOME_ROW]); return; }
         if (act === 'ext' || act === 'red') {
-          await edit(chatId, messageId, `${act === 'ext' ? '➕ Extend' : '➖ Reduce'} <code>${esc(k.key)}</code>\nChoose unit:`, [
-            [btn('Minutes', `ku:${key}:${act}:min`), btn('Hours', `ku:${key}:${act}:hour`)],
-            [btn('Days', `ku:${key}:${act}:day`), btn('Weeks', `ku:${key}:${act}:week`), btn('Months', `ku:${key}:${act}:month`)],
-            [btn('◀ Back', `key:${key}`), btn('✖ Cancel', 'c:cancel')]
+          await edit(chatId, messageId, (act === 'ext' ? '➕ <b>Plus Time</b>' : '➖ <b>Reduce Time</b>') + ' — <code>' + esc(k.key) + '</code>\n\nChoose unit:', [
+            [btn('Minutes', 'ku:' + key + ':' + act + ':min'), btn('Hours', 'ku:' + key + ':' + act + ':hour')],
+            [btn('Days', 'ku:' + key + ':' + act + ':day'), btn('Weeks', 'ku:' + key + ':' + act + ':week'), btn('Months', 'ku:' + key + ':' + act + ':month')],
+            [btn('◀ Back', 'kshow:' + key), btn('🏠 Main Menu', 'home')]
           ]);
-          return;
-        }
-        if (act === 'exp') {
-          await edit(chatId, messageId, `🗓 <b>Change expiry</b> — <code>${esc(k.key)}</code>\nCurrent: ${esc(fmtDate(k.expiresAt))}\nChoose a quick option or send custom days:`, [
-            [btn('+1 Hour', `kp:${key}:h1`), btn('+1 Day', `kp:${key}:d1`), btn('+7 Days', `kp:${key}:d7`), btn('+30 Days', `kp:${key}:d30`)],
-            [btn('✏️ Custom days', `kp:${key}:custom`), btn('⛔️ Expire now', `kp:${key}:zero`)],
-            [btn('◀ Back', `key:${key}`), btn('✖ Cancel', 'c:cancel')]
-          ]);
-          return;
-        }
-        if (act === 'enable' || act === 'disable') {
-          if (act === 'disable') { k.status = 'disabled'; ctx.logKeyUsage(k, 'disabled', 'Disabled via Telegram', 'admin:telegram'); ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_disable', k.key, 'Disabled'); }
-          else { k.status = 'active'; ctx.logKeyUsage(k, 'enabled', 'Enabled via Telegram', 'admin:telegram'); ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_enable', k.key, 'Enabled'); }
-          ctx.saveDb();
-          await edit(chatId, messageId, keyDetailText(k), keyDetailKeyboard(k));
           return;
         }
         return;
       }
       if (parts[0] === 'ku') {
-        // ku:<KEY>:<action>:<unit>
         const unit = parts[parts.length - 1];
         const act = parts[parts.length - 2];
         const key = parts.slice(1, -2).join(':');
         const unitMap = { min: ['minutes', 60], hour: ['hours', 3600], day: ['days', 86400], week: ['weeks', 604800], month: ['months', 2592000] };
         const u = unitMap[unit] || ['days', 86400];
         setSession(userId, 'key_amount', '', { key, action: act === 'red' ? 'reduce' : 'extend', unit: u[0] });
-        await edit(chatId, messageId, `${act === 'red' ? '➖ Reduce' : '➕ Extend'} <code>${esc(ctx.normalizeKey(key))}</code> by how many <b>${u[0]}</b>? Send a number:`, [CANCEL_ROW]);
+        await edit(chatId, messageId, (act === 'red' ? '➖ Reduce Time' : '➕ Plus Time') + ' — <code>' + esc(ctx.normalizeKey(key)) + '</code>\n\nBy how many <b>' + u[0] + '</b>? Send a number:', [CANCEL_ROW]);
         return;
       }
-      if (parts[0] === 'kp') {
-        const mode = parts[parts.length - 1];
-        const key = parts.slice(1, -1).join(':');
-        const k = findKey(key);
-        if (!k) return;
-        if (mode === 'custom') {
-          setSession(userId, 'key_expiry', '', { key: k.key });
-          await edit(chatId, messageId, `🗓 <b>Change expiry</b> — <code>${esc(k.key)}</code>\nSend number of days from now (e.g. <code>7</code> or <code>0.5</code>), or <code>0</code> to expire now:`, [CANCEL_ROW]);
-          return;
+      if (parts[0] === 'kuse') {
+        const k = findKey(parts.slice(1).join(':'));
+        if (!k) { await edit(chatId, messageId, '❌ <b>Key Not Found</b>', [[btn('🔍 Search Again', 'm:keys')], HOME_ROW]); return; }
+        const wasDisabled = k.status === 'disabled';
+        if (wasDisabled) k.status = 'active';
+        let prefix = '';
+        const st = ctx.computeKeyStatus(k);
+        if (st === 'expired') {
+          prefix = '⌛ <b>Key is expired.</b> Use ➕ Plus Time to extend it first.';
+        } else if (st === 'unused') {
+          k.activatedAt = ctx.nowIso();
+          if (!k.expiresAt) k.expiresAt = new Date(Date.now() + ctx.durationSecondsFor(k) * 1000).toISOString();
+          k.lastUsedAt = ctx.nowIso();
+          k.status = 'active';
+          ctx.logKeyUsage(k, 'activated', 'Activated via Telegram (Use Key)', 'admin:telegram');
+          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_use', k.key, 'Key activated via Use Key');
+          prefix = '✅ <b>Key activated</b> — you can use it now.';
+        } else {
+          prefix = wasDisabled ? '▶️ <b>Key enabled</b> — it is active again.' : 'ℹ️ <b>Key is already active.</b>';
         }
-        const map = { h1: 3600000, d1: 86400000, d7: 7 * 86400000, d30: 30 * 86400000, zero: -600000 };
-        const add = map[mode];
-        if (add != null) {
-          if (k.expiresAt && k.activatedAt) {
-            const base = Math.max(Date.now(), new Date(k.expiresAt).getTime());
-            k.expiresAt = new Date(base + add).toISOString();
-          } else {
-            k.expiresAt = new Date(Date.now() + add).toISOString();
-          }
-          ctx.syncSessionsForKey(k);
-          ctx.logKeyUsage(k, 'expiry_changed', 'Expiry set via Telegram to ' + k.expiresAt.slice(0, 19).replace('T', ' '), 'admin:telegram');
-          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_expiry', k.key, 'Expiry changed to ' + k.expiresAt);
-          ctx.saveDb();
-          await edit(chatId, messageId, keyDetailText(k), keyDetailKeyboard(k));
-        }
-        return;
-      }
-      if (parts[0] === 'kxc') {
-        const action = parts[parts.length - 1];
-        const key = parts.slice(1, -1).join(':');
-        const k = findKey(key);
-        if (!k) return;
-        if (action === 'reset') {
-          await edit(chatId, messageId, `🔄 Reset activation for <code>${esc(k.key)}</code>?\nDevice binding and expiry will be cleared.`, [
-            [btn('✅ Yes, reset', `kxd:${k.key}:reset`), btn('✖ Cancel', `key:${k.key}`)]
-          ]);
-          return;
-        }
-        if (action === 'delete') {
-          await edit(chatId, messageId, `❌ Delete key <code>${esc(k.key)}</code> permanently?`, [
-            [btn('✅ Yes, delete', `kxd:${k.key}:delete`), btn('✖ Cancel', `key:${k.key}`)]
-          ]);
-          return;
-        }
-        return;
-      }
-      if (parts[0] === 'kxd') {
-        const action = parts[parts.length - 1];
-        const key = parts.slice(1, -1).join(':');
-        const k = findKey(key);
-        if (!k) return;
-        if (action === 'reset') {
-          k.activatedAt = null; k.expiresAt = null; k.deviceId = null; k.lastUsedAt = null;
-          ctx.getDb().sessions = ctx.getDb().sessions.filter((s) => s.key !== k.key);
-          ctx.logKeyUsage(k, 'reset', 'Activation reset via Telegram', 'admin:telegram');
-          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_reset', k.key, 'Device binding and expiry cleared');
-          ctx.saveDb();
-          await edit(chatId, messageId, keyDetailText(k), keyDetailKeyboard(k));
-        } else if (action === 'delete') {
-          ctx.getDb().keys = ctx.getDb().keys.filter((x) => x.key !== k.key);
-          ctx.getDb().sessions = ctx.getDb().sessions.filter((s) => s.key !== k.key);
-          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_delete', k.key, 'Universal key deleted via Telegram');
-          ctx.saveDb();
-          await edit(chatId, messageId, `🗑 Key <code>${esc(k.key)}</code> deleted.`, [[btn('🔑 Keys', 'keys:all:0'), btn('🏠 Main Menu', 'menu:main')]]);
-        }
-        return;
-      }
-
-      // Resellers
-      if (data === 'menu:resellers') { await showResellersPanel(chatId, messageId); return; }
-      if (parts[0] === 'rs' && parts[1] === 'panel') { await showResellersList(chatId, messageId, parts[2], 0); return; }
-      if (parts[0] === 'rsl') { await showResellersList(chatId, messageId, parts[1], parts[2]); return; }
-      if (parts[0] === 'rs' && parts[1] !== 'panel') { await showReseller(chatId, messageId, parts[1], parts[2]); return; }
-      if (parts[0] === 'rsa') { await showResellerActivity(chatId, messageId, parts[1], parts[2]); return; }
-      if (parts[0] === 'rst') {
-        const e = ctx.getDb().editions[parts[1]];
-        const r = e.resellers.find((x) => x.id === parts[2]);
-        if (!r) return;
-        r.status = (r.status || 'active') === 'active' ? 'disabled' : 'active';
-        ctx.logActivity(parts[1], 'admin:telegram', 'reseller_update', r.username, 'Status ' + r.status);
         ctx.saveDb();
-        await showReseller(chatId, messageId, parts[1], r.id);
+        await showKeyPanel(chatId, messageId, k, prefix);
         return;
       }
-      if (parts[0] === 'rsdc') {
-        await edit(chatId, messageId, `🗑 Delete reseller <code>@${esc(parts[2])}</code>?\nGenerated keys stay valid on both apps.`, [
-          [btn('✅ Yes, delete', `rsd:${parts[1]}:${parts[2]}`), btn('✖ Cancel', `rs:${parts[1]}:${parts[2]}`)]
+      if (parts[0] === 'kreset') {
+        const k = findKey(parts.slice(1).join(':'));
+        if (!k) { await edit(chatId, messageId, '❌ <b>Key Not Found</b>', [[btn('🔍 Search Again', 'm:keys')], HOME_ROW]); return; }
+        await edit(chatId, messageId, '🔄 <b>Reset Key</b> — <code>' + esc(k.key) + '</code>?\n\nDevice / HWID binding, activation and expiry will be reset.', [
+          [btn('✅ Yes, reset key', 'kdo:reset:' + k.key), btn('✖ Cancel', 'kshow:' + k.key)]
         ]);
         return;
       }
-      if (parts[0] === 'rsd') {
-        const e = ctx.getDb().editions[parts[1]];
-        const idx = e.resellers.findIndex((x) => x.id === parts[2]);
-        if (idx >= 0) {
-          const removed = e.resellers[idx];
-          e.resellers.splice(idx, 1);
-          ctx.logActivity(parts[1], 'admin:telegram', 'reseller_delete', removed.username, 'Reseller deleted via Telegram');
+      if (parts[0] === 'kdel') {
+        const k = findKey(parts.slice(1).join(':'));
+        if (!k) { await edit(chatId, messageId, '❌ <b>Key Not Found</b>', [[btn('🔍 Search Again', 'm:keys')], HOME_ROW]); return; }
+        await edit(chatId, messageId, '🗑 <b>Delete Key</b> — <code>' + esc(k.key) + '</code>?\n\nThis permanently deletes the key. Connected devices lose access immediately.', [
+          [btn('✅ Yes, delete key', 'kdo:delete:' + k.key), btn('✖ Cancel', 'kshow:' + k.key)]
+        ]);
+        return;
+      }
+      if (parts[0] === 'kdo') {
+        const act = parts[1];
+        const k = findKey(parts.slice(2).join(':'));
+        if (!k) { await edit(chatId, messageId, '❌ <b>Key Not Found</b>', [[btn('🔍 Search Again', 'm:keys')], HOME_ROW]); return; }
+        if (act === 'reset') {
+          k.activatedAt = null; k.expiresAt = null; k.deviceId = null; k.lastUsedAt = null;
+          ctx.getDb().sessions = ctx.getDb().sessions.filter((ss) => ss.key !== k.key);
+          ctx.logKeyUsage(k, 'reset', 'Reset via Telegram (Admin Board): device/HWID binding, activation and expiry cleared', 'admin:telegram');
+          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_reset', k.key, 'Reset via Admin Board');
           ctx.saveDb();
+          await showKeyPanel(chatId, messageId, k, '✅ <b>Key reset</b> — device / HWID binding and activation cleared.');
+          return;
         }
-        await showResellersList(chatId, messageId, parts[1], 0);
-        return;
-      }
-      if (parts[0] === 'rse') {
-        const [_, ed, id, field] = parts;
-        const prompts = {
-          name: 'Send new display name:', user: 'Send new username (a-z, 0-9, . _ -):', note: 'Send note (or <code>-</code> to clear):',
-          add: 'How many credits to ADD?', sub: 'How many credits to DEDUCT?', dur: 'Send allowed durations (e.g. <code>hourly,weekly,monthly</code>):',
-          batch: 'Send max keys per batch (1–100):', max: 'Send total key limit (0 = unlimited):', pass: 'Send new password (min 6 chars):'
-        };
-        setSession(userId, 'rs_input', '', { ed, id, field });
-        await edit(chatId, messageId, prompts[field] || 'Send value:', [CANCEL_ROW]);
-        return;
-      }
-      if (parts[0] === 'rsnew') {
-        setSession(userId, 'rsnew', 'username', { ed: parts[1] });
-        await edit(chatId, messageId, `🏪 <b>New Reseller — ${parts[1]} Panel</b>\nSend <b>username</b> (3–32 chars, a-z 0-9 . _ -):`, [CANCEL_ROW]);
+        if (act === 'delete') {
+          ctx.getDb().keys = ctx.getDb().keys.filter((x) => x.key !== k.key);
+          ctx.getDb().sessions = ctx.getDb().sessions.filter((ss) => ss.key !== k.key);
+          ctx.logActivity(k.origin || 'global', 'admin:telegram', 'key_delete', k.key, 'Deleted via Admin Board');
+          ctx.saveDb();
+          await edit(chatId, messageId, '🗑 <b>Key deleted permanently</b>\n\n<code>' + esc(k.key) + '</code> was removed. Connected devices lost access immediately.', [
+            [btn('🔍 Manage Keys', 'm:keys'), btn('🏠 Main Menu', 'home')]
+          ]);
+          return;
+        }
         return;
       }
 
-      // ----- Version / Category content management -----
-      if (parts[0] === 'v') { clearSession(userId); await showVersionHome(chatId, messageId, parts[1]); return; }
-      if (parts[0] === 'cat') { clearSession(userId); await showCategory(chatId, messageId, parts[1], parts[2], 'normal'); return; }
-      if (parts[0] === 'catg') { clearSession(userId); await showCategory(chatId, messageId, parts[1], parts[2], parts[3]); return; }
-      if (parts[0] === 'imp') { clearSession(userId); await showImport(chatId, messageId, parts[1], parts[2], parts[3]); return; }
-      if (parts[0] === 'addf') {
+      // ----- Slots -----
+      if (data === 'slotnew') {
         clearSession(userId);
-        setSession(userId, 'feat_add', 'name', { ed: parts[1], sec: parts[2], g: parts[3] });
-        const meta = catMeta(parts[2]);
-        await edit(chatId, messageId, `➕ <b>Add New Feature</b>\n${meta.icon} ${meta.title} • Version ${parts[1]} • ${parts[3] === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'}\n\n📝 Step 1/4 — Send the <b>Feature Name</b>:`, [CANCEL_ROW]);
+        setSession(userId, 'slot_new', 'name', {});
+        await edit(chatId, messageId, '➕ <b>Add New Slot</b>\n\nStep 1/4 — Send the <b>Slot Name</b>:', [CANCEL_ROW]);
         return;
       }
-      if (parts[0] === 'faddg') {
+      if (parts[0] === 'sncat') {
         const s = getSession(userId);
-        if (!s || s.flow !== 'feat_add' || s.step !== 'game') { await edit(chatId, messageId, 'Session expired. Start again from 📥 Import.', [[btn('🏠 Main Menu', 'menu:main')]]); return; }
+        if (!s || s.flow !== 'slot_new' || !s.data.name) { await edit(chatId, messageId, 'Session expired. Tap ➕ Add New again.', [[btn('📂 Manage Slots', 'm:slots')], HOME_ROW]); return; }
+        if (!CATEGORIES.some((c) => c.id === parts[1])) return;
+        s.data.sec = parts[1];
+        s.step = 'edition';
+        const meta = catMeta(parts[1]);
+        await edit(chatId, messageId, '➕ <b>Add New Slot</b>\n\n📌 Slot Name: <b>' + esc(s.data.name) + '</b>\n' + meta.icon + ' Category: <b>' + meta.title + '</b>\n\n📱 Step 3/4 — Select the <b>Version</b>:', [
+          [btn('📱 3105', 'sned:3105'), btn('📱 3106', 'sned:3106')],
+          [btn('✖ Cancel', 'c:cancel')]
+        ]);
+        return;
+      }
+      if (parts[0] === 'sned') {
+        const s = getSession(userId);
+        if (!s || s.flow !== 'slot_new' || !s.data.sec) { await edit(chatId, messageId, 'Session expired. Tap ➕ Add New again.', [[btn('📂 Manage Slots', 'm:slots')], HOME_ROW]); return; }
+        if (ctx.EDITIONS.indexOf(parts[1]) < 0) return;
+        s.data.ed = parts[1];
+        s.step = 'game';
+        await edit(chatId, messageId, '➕ <b>Add New Slot</b>\n\n📌 Slot Name: <b>' + esc(s.data.name) + '</b>\n' + catMeta(s.data.sec).icon + ' Category: <b>' + catMeta(s.data.sec).title + '</b> • Version <b>' + s.data.ed + '</b>\n\n🎮 Step 4/4 — Select the <b>Game Version</b>:', [
+          [btn('🔥 Free Fire Normal', 'sng:normal'), btn('👑 Free Fire MAX', 'sng:max')],
+          [btn('✖ Cancel', 'c:cancel')]
+        ]);
+        return;
+      }
+      if (parts[0] === 'sng') {
+        const s = getSession(userId);
+        if (!s || s.flow !== 'slot_new' || !s.data.ed) { await edit(chatId, messageId, 'Session expired. Tap ➕ Add New again.', [[btn('📂 Manage Slots', 'm:slots')], HOME_ROW]); return; }
         const g = parts[1] === 'max' ? 'max' : 'normal';
         const d = s.data;
         const db = ctx.getDb();
         const e = db.editions[d.ed];
-        const feature = { id: d.fid, name: d.name, subtitle: d.desc || '', icon: catDefaultIcon(d.sec), fileName: d.fileName, size: d.size, enabled: true, updatedAt: ctx.nowIso() };
+        const id = 'f_' + crypto.randomBytes(6).toString('hex');
+        const feature = { id, name: d.name, subtitle: '', icon: catDefaultIcon(d.sec), fileName: '', size: 0, enabled: true, updatedAt: ctx.nowIso() };
         const list = e.games[g].sections[d.sec] || (e.games[g].sections[d.sec] = []);
         list.push(feature);
         e.updatedAt = ctx.nowIso();
-        ctx.logActivity(d.ed, 'admin:telegram', 'feature_add', feature.name, `${g}/${d.sec} • ${feature.fileName}`);
-        ctx.saveDb(); clearSession(userId);
-        const meta = catMeta(d.sec);
-        await edit(chatId, messageId, `✅ <b>Feature added!</b>\n\n${meta.icon} ${meta.title} • Version ${d.ed} • ${g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal'}\n\n${featureDetailText(feature, d.ed, d.sec, g)}`, [
-          [btn('📂 Open Slot', `catg:${d.ed}:${d.sec}:${g}`), btn('➕ Add Another', `addf:${d.ed}:${d.sec}:${g}`)],
-          [btn('🏠 Main Menu', 'menu:main')]
-        ]);
-        return;
-      }
-      if (parts[0] === 'faddsave') {
-        const s = getSession(userId);
-        if (!s || s.flow !== 'feat_add' || s.step !== 'confirm') { await edit(chatId, messageId, 'Session expired. Start again from ➕ Add New Feature.', [[btn('📂 Manage Slots', 'main:slots')], [btn('🏠 Main Menu', 'menu:main')]]); return; }
-        const d = s.data;
-        const db = ctx.getDb();
-        const e = db.editions[d.ed];
-        const feature = { id: d.fid, name: d.name, subtitle: d.desc || '', icon: catDefaultIcon(d.sec), fileName: d.fileName, size: d.size, enabled: true, updatedAt: ctx.nowIso() };
-        const list = e.games[d.g].sections[d.sec] || (e.games[d.g].sections[d.sec] = []);
-        list.push(feature);
-        e.updatedAt = ctx.nowIso();
-        ctx.logActivity(d.ed, 'admin:telegram', 'feature_add', feature.name, d.g + '/' + d.sec + ' • ' + feature.fileName);
-        ctx.saveDb(); clearSession(userId);
-        await sendFeaturePreview(chatId, feature, d.ed, d.sec, d.g);
-        await edit(chatId, messageId, '✅ <b>Feature saved &amp; published!</b>\n\n' + featureDetailText(feature, d.ed, d.sec, d.g), featureDetailKeyboard(d.ed, d.sec, d.g, feature.id));
-        return;
-      }
-      if (parts[0] === 'catf') { clearSession(userId); await showFeatureDetail(chatId, messageId, parts[1], parts[2], parts[3], parts[4], true); return; }
-      if (parts[0] === 'ef') {
-        const [_, ed, sec, g, fid, field] = parts;
-        const f = findFeatureById(ed, sec, g, fid);
-        if (!f) return;
+        ctx.logActivity(d.ed, 'admin:telegram', 'feature_add', feature.name, g + '/' + d.sec + ' • slot created');
+        ctx.saveDb();
         clearSession(userId);
-        setSession(userId, 'feat_edit', field, { ed, sec, g, fid });
-        const prompts = { name: 'Enter the new <b>Feature Name</b>:', desc: 'Enter the new <b>Description</b> (or <code>-</code> to clear):', file: 'Send the new <b>file</b> as a Telegram document (max 20 MB):' };
-        const label = field === 'desc' ? 'Description' : field === 'file' ? 'File' : 'Name';
-        await edit(chatId, messageId, `✏️ <b>Edit ${label}</b> — <b>${esc(f.name)}</b>\n\n${prompts[field] || 'Send value:'}`, [CANCEL_ROW]);
+        await showSlot(chatId, messageId, d.ed, d.sec, g, id, '✅ <b>Slot created</b> — now upload a file for this slot.');
         return;
       }
-      if (parts[0] === 'ftog') {
+      if (parts[0] === 'slot') {
         const [_, ed, sec, g, fid] = parts;
+        clearSession(userId);
+        await showSlot(chatId, messageId, ed, sec, g, fid);
+        return;
+      }
+      if (parts[0] === 'sl') {
+        const act = parts[1];
+        const [ed, sec, g, fid] = parts.slice(2);
         const f = findFeatureById(ed, sec, g, fid);
-        if (f) {
+        if (!f) { await edit(chatId, messageId, '❌ Slot not found.', [[btn('📂 Manage Slots', 'm:slots')], HOME_ROW]); return; }
+        if (act === 'name' || act === 'desc') {
+          setSession(userId, 'slot_edit', act, { ed, sec, g, fid, field: act });
+          await edit(chatId, messageId, act === 'name'
+            ? '✏️ <b>Edit Slot Name</b> — <b>' + esc(f.name) + '</b>\n\nSend the new slot name:'
+            : '✏️ <b>Edit Slot Description</b> — <b>' + esc(f.name) + '</b>\n\nSend the new description (or <code>-</code> to clear):', [CANCEL_ROW]);
+          return;
+        }
+        if (act === 'up') {
+          setSession(userId, 'slot_upload', 'file', { ed, sec, g, fid });
+          await edit(chatId, messageId, '📤 <b>Upload Slot File</b> — <b>' + esc(f.name) + '</b>\n\nSend the file as a Telegram document (any file, max 20 MB).\n' + (f.fileName ? '♻️ The existing file will be replaced.' : 'This file will appear in the External app automatically.'), [CANCEL_ROW]);
+          return;
+        }
+        if (act === 'dl') { await sendSlotDocument(chatId, ed, sec, g, fid); return; }
+        if (act === 'lock') {
           f.enabled = f.enabled === false;
           f.updatedAt = ctx.nowIso();
           const lockedNow = f.enabled === false;
@@ -1837,132 +1293,120 @@ function start(ctx) {
           for (const k of edKeys) { if (ctx.getDb().editions[k]) ctx.getDb().editions[k].updatedAt = ctx.nowIso(); }
           ctx.logActivity(ed, 'admin:telegram', 'feature_update', f.name, g + '/' + sec + ' • ' + (lockedNow ? 'LOCKED (hidden from app)' : 'UNLOCKED (visible in app)') + (touched.length ? ' • synced: ' + touched.join(',') : ''));
           ctx.saveDb();
-          await showFeatureDetail(chatId, messageId, ed, sec, g, fid);
+          await showSlot(chatId, messageId, ed, sec, g, fid, lockedNow ? '🔒 <b>Slot locked</b> — hidden from the External app. File and description are kept.' : '🔓 <b>Slot unlocked</b> — visible in the External app again.');
+          return;
+        }
+        if (act === 'del') {
+          await edit(chatId, messageId, '🗑 <b>Delete Slot</b> — <b>' + esc(f.name) + '</b>?\n\nCategory: ' + catMeta(sec).title + ' • Version ' + ed + ' • ' + (g === 'max' ? 'Free Fire MAX' : 'Free Fire Normal') + '\nThe slot and its uploaded file will be permanently removed from the app.', [
+            [btn('✅ Yes, delete slot', 'sl:delc:' + ed + ':' + sec + ':' + g + ':' + fid), btn('✖ Cancel', 'slot:' + ed + ':' + sec + ':' + g + ':' + fid)]
+          ]);
+          return;
+        }
+        if (act === 'delc') {
+          const e = ctx.getDb().editions[ed];
+          const list = e.games[g].sections[sec] || [];
+          const idx = list.findIndex((x) => x.id === fid);
+          if (idx >= 0) {
+            const removed = list.splice(idx, 1)[0];
+            e.updatedAt = ctx.nowIso();
+            if (removed.fileName && slotFileRefs(removed.fileName) === 0) {
+              try { fs.unlinkSync(path.join(ctx.FILES_DIR, removed.fileName)); } catch (err) {}
+            }
+            ctx.logActivity(ed, 'admin:telegram', 'feature_delete', removed.name, g + '/' + sec + ' • slot deleted via Admin Board');
+            ctx.saveDb();
+          }
+          await edit(chatId, messageId, '🗑 <b>Slot deleted permanently</b>.\n\nReturning to slots list…', [[btn('📂 Manage Slots', 'm:slots')], HOME_ROW]);
+          return;
         }
         return;
       }
-      if (parts[0] === 'fg') {
-        const [_, ed, sec, g, fid] = parts;
-        const e = ctx.getDb().editions[ed];
-        const from = e.games[g].sections[sec] || [];
-        const idx = from.findIndex((x) => x.id === fid);
-        if (idx >= 0) {
-          const f = from.splice(idx, 1)[0];
-          f.updatedAt = ctx.nowIso();
-          const other = g === 'normal' ? 'max' : 'normal';
-          const target = e.games[other].sections[sec] || (e.games[other].sections[sec] = []);
-          target.push(f);
-          e.updatedAt = ctx.nowIso();
-          ctx.logActivity(ed, 'admin:telegram', 'feature_update', f.name, `moved to ${other}/${sec}`);
-          ctx.saveDb();
-          await showFeatureDetail(chatId, messageId, ed, sec, other, fid);
-        }
+      if (parts[0] === 'dl') {
+        const [ed, sec, g, fid] = parts.slice(1);
+        await sendSlotDocument(chatId, ed, sec, g, fid);
         return;
       }
-      if (parts[0] === 'fdelc') {
-        const [_, ed, sec, g, fid] = parts;
+
+      // ----- Edit Option Names -----
+      if (parts[0] === 'eop') {
+        const [ed, sec, g, fid] = parts.slice(1);
         const f = findFeatureById(ed, sec, g, fid);
-        if (!f) return;
-        await edit(chatId, messageId, `🗑 Delete <b>${esc(f.name)}</b> from Version ${ed} • ${catMeta(sec).title} • ${g === 'max' ? 'Free Fire MAX' : 'Free Fire Normal'}?`, [
-          [btn('✅ Yes, delete', `fdel:${ed}:${sec}:${g}:${fid}`), btn('✖ Cancel', `catf:${ed}:${sec}:${g}:${fid}`)]
-        ]);
+        if (!f) { await edit(chatId, messageId, '❌ Option not found.', [[btn('✏️ Edit Option Names', 'm:opts')], HOME_ROW]); return; }
+        setSession(userId, 'opt_rename', '', { ed, sec, g, fid });
+        await edit(chatId, messageId, '✏️ <b>Edit Option Name</b>\n\nCurrent name: <b>' + esc(f.name) + '</b>\n' + catMeta(sec).icon + ' ' + catMeta(sec).title + ' • Version ' + ed + ' • ' + (g === 'max' ? '👑 Free Fire MAX' : '🔥 Free Fire Normal') + '\n\nSend the new display name:', [CANCEL_ROW]);
         return;
       }
-      if (parts[0] === 'fdel') {
-        const [_, ed, sec, g, fid] = parts;
-        const e = ctx.getDb().editions[ed];
-        const list = e.games[g].sections[sec] || [];
-        const idx = list.findIndex((x) => x.id === fid);
-        if (idx >= 0) {
-          const removed = list.splice(idx, 1)[0];
-          e.updatedAt = ctx.nowIso();
-          ctx.logActivity(ed, 'admin:telegram', 'feature_delete', removed.name, `${g}/${sec}`);
-          ctx.saveDb();
+
+      // ----- Channel Link -----
+      if (data === 'chan:set') {
+        setSession(userId, 'channel_set', '', {});
+        await edit(chatId, messageId, '📢 <b>Channel Link</b>\n\nSend the new channel link (must start with http:// or https://):\n\nCurrent: <code>' + esc(loadBoard().channelLink) + '</code>', [CANCEL_ROW]);
+        return;
+      }
+
+      // ----- Maintenance Mode -----
+      if (data === 'maint:tog') {
+        const b = loadBoard();
+        b.maintenance.enabled = !b.maintenance.enabled;
+        saveBoard();
+        ctx.logActivity('global', 'admin:telegram', 'board_maintenance', 'maintenance', 'Maintenance mode ' + (b.maintenance.enabled ? 'ON' : 'OFF'));
+        ctx.saveDb();
+        await showMaintenance(chatId, messageId, b.maintenance.enabled ? '🛑 <b>Maintenance mode turned ON</b> — app access disabled for normal users.' : '🟢 <b>Maintenance mode turned OFF</b> — app access restored.');
+        return;
+      }
+      if (data === 'maint:msg') {
+        setSession(userId, 'maint_msg', '', {});
+        await edit(chatId, messageId, '💬 <b>Maintenance Message</b>\n\nSend the message users will see while maintenance mode is ON (or send <code>-</code> to reset default):', [CANCEL_ROW]);
+        return;
+      }
+
+      // ----- Resellers -----
+      if (parts[0] === 'rs') {
+        const act = parts[1];
+        if (act === 'add') {
+          setSession(userId, 'rs_board', 'add_id', {});
+          await edit(chatId, messageId, '➕ <b>Add Reseller</b>\n\nSend the reseller <b>Telegram User ID</b> (numeric).', [CANCEL_ROW]);
+          return;
         }
-        await showCategory(chatId, messageId, ed, sec, g);
-        return;
-      }
-
-      // IPAs & updates
-      if (data === 'menu:ipas') { await showIpaPanels(chatId, messageId); return; }
-      if (parts[0] === 'ipa' && parts[1] === 'panel') { await showIpas(chatId, messageId, parts[2]); return; }
-      if (parts[0] === 'ipa' && parts[1] === 'up') {
-        setSession(userId, 'ipa_upload', 'version', { ed: parts[2], g: parts[3] });
-        await edit(chatId, messageId, `📤 Upload IPA — ${parts[2]} panel / ${parts[3]}\nSend <b>version</b> (e.g. 1.0):`, [CANCEL_ROW]);
-        return;
-      }
-      if (parts[0] === 'ipa' && parts[1] === 'delc') {
-        await edit(chatId, messageId, `🗑 Remove ${parts[2]} panel ${parts[3]} IPA from downloads?`, [
-          [btn('✅ Yes, remove', `ipa:del:${parts[2]}:${parts[3]}`), btn('✖ Cancel', `ipa:panel:${parts[2]}`)]
-        ]);
-        return;
-      }
-      if (parts[0] === 'ipa' && parts[1] === 'del') {
-        const e = ctx.getDb().editions[parts[2]];
-        e.ipas[parts[3]] = null;
-        ctx.logActivity(parts[2], 'admin:telegram', 'ipa_delete', parts[2] + '/' + parts[3], 'IPA removed via Telegram');
-        ctx.saveDb();
-        await showIpas(chatId, messageId, parts[2]);
-        return;
-      }
-      if (parts[0] === 'au' && parts[1] === 'panel') { await showAppUpdate(chatId, messageId, parts[2]); return; }
-      if (parts[0] === 'au' && (parts[1] === 'tog' || parts[1] === 'req')) {
-        const e = ctx.getDb().editions[parts[2]];
-        const au = e.appUpdate || (e.appUpdate = { enabled: false, version: '', build: 0, required: false, notes: '', url: '', updatedAt: null });
-        if (parts[1] === 'tog') au.enabled = !au.enabled; else au.required = !au.required;
-        au.updatedAt = ctx.nowIso();
-        ctx.logActivity(parts[2], 'admin:telegram', 'app_update_save', parts[2], 'v' + au.version + ' build ' + au.build + (au.enabled ? ' • enabled' : ' • disabled') + (au.required ? ' • required' : ''));
-        ctx.saveDb();
-        await showAppUpdate(chatId, messageId, parts[2]);
-        return;
-      }
-      if (parts[0] === 'au' && parts[1] === 'set') {
-        const ed = parts[2], field = parts[3];
-        setSession(userId, 'au_input', '', { ed, field });
-        const prompts = { version: 'Send update version (e.g. 2.0):', build: 'Send build number (integer):', notes: 'Send release notes (or <code>-</code> to clear):', url: 'Send download URL (or <code>-</code> to use hosted IPA):' };
-        await edit(chatId, messageId, `⬆️ <b>App Update — ${ed} Panel</b>\n${prompts[field] || 'Send value:'}`, [CANCEL_ROW]);
-        return;
-      }
-
-      // Pricing
-      if (data === 'pricing:start') { await showPricingPanel(chatId, messageId); return; }
-      if (parts[0] === 'pr' && parts[1] === 'panel') { await showPricing(chatId, messageId, parts[2]); return; }
-      if (parts[0] === 'pr' && parts[1] === 'set') {
-        setSession(userId, 'price_input', '', { ed: parts[2], field: parts[3] });
-        await edit(chatId, messageId, `💰 Send new <b>${parts[3]}</b> price in credits for ${parts[2]} panel:`, [CANCEL_ROW]);
-        return;
-      }
-
-      // Activity
-      if (parts[0] === 'activity') { await showActivity(chatId, messageId, parts[1]); return; }
-
-      // Admins
-      if (data === 'menu:admins') { await showAdmins(chatId, messageId, userId); return; }
-      if (parts[0] === 'adm' && parts[1] === 'add') {
-        setSession(userId, 'admin_add', '', {});
-        await edit(chatId, messageId, '🛡 Send the Telegram user ID to add as admin (numeric).\nThey can get it by sending /id to the bot:', [CANCEL_ROW]);
-        return;
-      }
-      if (parts[0] === 'adm' && parts[1] === 'rmc') {
-        const target = parts[2];
-        if (isEnvAdmin(target)) return;
-        const db = ctx.getDb();
-        const others = admins();
-        if (others.size <= 1) { await answer(q.id, 'Cannot remove the last admin'); return; }
-        await edit(chatId, messageId, `Remove admin <code>${esc(target)}</code>?`, [
-          [btn('✅ Yes, remove', `adm:rm:${target}`), btn('✖ Cancel', 'menu:admins')]
-        ]);
-        return;
-      }
-      if (parts[0] === 'adm' && parts[1] === 'rm') {
-        const target = parts[2];
-        if (isEnvAdmin(target)) return;
-        const db = ctx.getDb();
-        if (db.telegram) db.telegram.adminIds = (db.telegram.adminIds || []).filter((x) => String(x) !== String(target));
-        ctx.logActivity('global', 'admin:telegram', 'tg_admin_remove', 'telegram:' + target, 'Admin removed via Telegram');
-        ctx.saveDb();
-        if (String(target) === userId) { await edit(chatId, messageId, 'You removed yourself from admins. Access revoked.', null); return; }
-        await showAdmins(chatId, messageId, userId);
+        if (act === 'list') {
+          const b = loadBoard();
+          const lines = ['📋 <b>List Resellers</b>', ''];
+          if (!b.resellers.length) lines.push('No resellers registered yet.');
+          else b.resellers.forEach((r, i) => { lines.push((i + 1) + '. ' + resellerLine(r)); });
+          lines.push('', 'Total: <b>' + b.resellers.length + '</b>');
+          await edit(chatId, messageId, lines.join('\n'), [[btn('➕ Add Reseller', 'rs:add'), btn('🔄 Refresh', 'rs:list')], [btn('🏪 Resellers', 'm:rsl'), btn('🏠 Main Menu', 'home')]]);
+          return;
+        }
+        if (act === 'day' || act === 'hour' || act === 'credit') {
+          const field = act === 'day' ? 'dayKeys' : act === 'hour' ? 'hourKeys' : 'credits';
+          const label = act === 'day' ? 'Day Keys' : act === 'hour' ? 'Hour Keys' : 'Credits';
+          setSession(userId, 'rs_board', 'target', { field });
+          await edit(chatId, messageId, (act === 'day' ? '📅 <b>Add Day Keys</b>' : act === 'hour' ? '⏱ <b>Add Hour Keys</b>' : '💰 <b>Add Credits</b>') + '\n\nSend the reseller <b>Telegram User ID</b>:', [CANCEL_ROW]);
+          void label;
+          return;
+        }
+        if (act === 'rm') {
+          setSession(userId, 'rs_board', 'rm_id', {});
+          await edit(chatId, messageId, '🗑 <b>Remove Reseller</b>\n\nSend the reseller <b>Telegram User ID</b>:', [CANCEL_ROW]);
+          return;
+        }
+        if (act === 'rmc') {
+          const b = loadBoard();
+          const r = findReseller(parts[2]);
+          if (r) {
+            b.resellers = b.resellers.filter((x) => String(x.telegramId) !== String(r.telegramId));
+            saveBoard();
+            ctx.logActivity('global', 'admin:telegram', 'reseller_board_remove', r.telegramId, 'Reseller removed from Admin Board');
+            ctx.saveDb();
+          }
+          await edit(chatId, messageId, '🗑 <b>Reseller removed</b>' + (r ? '\n\n<code>' + esc(r.telegramId) + '</code> was removed from the board database.' : ''), [[btn('🏪 Resellers', 'm:rsl')], HOME_ROW]);
+          return;
+        }
+        if (act === 'test') {
+          const b = loadBoard();
+          const lines = ['🧪 <b>Test Reseller View</b> (preview only)', '', 'This is what a reseller dashboard looks like in the board:', '', '🏪 <b>MRCY Reseller Panel</b>', '👤 Reseller: <i>Reseller Name</i>', '💰 Credits: <b>' + (b.resellers.length ? b.resellers[0].credits || 0 : 0) + '</b>', '📅 Day Keys Limit: <b>' + (b.resellers.length ? b.resellers[0].dayKeys || 0 : 0) + '</b>', '⏱ Hour Keys Limit: <b>' + (b.resellers.length ? b.resellers[0].hourKeys || 0 : 0) + '</b>', '', 'Reseller actions: 🔑 Generate Key • 🗝 My Keys • 💰 Balance • 🏠 Back', '', 'Registered resellers: <b>' + b.resellers.length + '</b>'];
+          await edit(chatId, messageId, lines.join('\n'), [[btn('◀ Back to Resellers', 'm:rsl')], HOME_ROW]);
+          return;
+        }
         return;
       }
     } catch (err) {
@@ -1977,29 +1421,32 @@ function start(ctx) {
 
   // ---------- Polling loop ----------
   async function pollOnce() {
-    const res = await api('getUpdates', { offset, timeout: POLL_TIMEOUT, allowed_updates: ['message', 'callback_query'] });
-    if (res && res.ok && Array.isArray(res.result) && res.result.length) {
-      for (const upd of res.result) {
-        offset = Math.max(offset, upd.update_id + 1);
-        try { await handleUpdate(upd); } catch (err) { console.log('[telegram] update error:', err.message); }
-      }
+    const res = await api('getUpdates', { offset, timeout: POLL_TIMEOUT, allowed_updates: ['message', 'callback_query'] }).catch(() => null);
+    if (!res || !res.ok || !Array.isArray(res.result)) return;
+    for (const update of res.result) {
+      offset = update.update_id + 1;
+      try { await handleUpdate(update); } catch (e) { console.log('[telegram] update error: ' + (e && e.message)); }
     }
   }
   async function loop() {
-    if (running) return;
     running = true;
-    try {
-      const me = await api('getMe', {});
-      if (me && me.ok && me.result) { botUsername = me.result.username || ''; console.log('[telegram] bot connected as @' + botUsername); }
-      else console.log('[telegram] getMe failed — check token');
-    } catch (e) {}
+    const me = await api('getMe', {}).catch(() => null);
+    if (me && me.ok) {
+      botUsername = (me.result && me.result.username) || '';
+      console.log('[telegram] bot connected as @' + botUsername + ' (Admin Board)');
+    } else {
+      console.log('[telegram] getMe failed — check TELEGRAM_BOT_TOKEN');
+    }
+    try { await api('deleteWebhook', { allowed_updates: ['message', 'callback_query'] }); } catch (e) {}
     while (running) {
-      try { await pollOnce(); } catch (err) { console.log('[telegram] poll error:', err.message); await sleep(3000); }
+      try { await pollOnce(); } catch (e) {}
       await sleep(POLL_INTERVAL);
     }
   }
-  loop();
-  console.log('[telegram] bot polling started (token from env)');
+
+  loadBoard();
+  console.log('[telegram] Admin Board storage: ' + BOARD_FILE);
+  loop().catch((e) => console.log('[telegram] loop crashed: ' + (e && e.message)));
 }
 
 module.exports = { start };
