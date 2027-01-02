@@ -1078,16 +1078,36 @@ function start(ctx) {
     lines.push('💰 <b>Your Available Credits:</b> <b>' + (Number(r.credits) || 0) + '</b>');
     lines.push('🔑 <b>Keys Generated:</b> <b>' + (Number(r.keysGenerated) || 0) + '</b>');
     lines.push(SEP);
-    lines.push('📅 <b>Generate Key</b> — pick a duration below');
+    lines.push('🔑 <b>Generate Key</b> — select the <b>key type</b> below:');
+    lines.push('👑 <b>Pro Key</b> — all features unlocked');
+    lines.push('🔓 <b>Simple Key</b> — M-Bot (AimBot) unlocked only');
+    lines.push('');
     lines.push('🔍 <b>My Keys</b> — search, reset or delete your own keys');
     return lines.join('\n');
   }
   function resellerMenuKeyboard() {
+    return [
+      [btn('👑 Pro Key', 'rsgen:pro'), btn('🔓 Simple Key', 'rsgen:simple')],
+      [btn('🔍 Search My Key', 'rsk:search')]
+    ];
+  }
+  function resellerTierMenuText(r, tier) {
+    const lines = [];
+    lines.push('🏪 <b>ZYVEX EXTERNAL — RESELLER PANEL</b>');
+    lines.push(SEP);
+    lines.push('🆔 <b>Reseller ID:</b> <code>' + esc(r.telegramId) + '</code>');
+    lines.push('💰 <b>Your Available Credits:</b> <b>' + (Number(r.credits) || 0) + '</b>');
+    lines.push('🏷 <b>Key Type:</b> ' + genTierLabel(tier));
+    lines.push(SEP);
+    lines.push('📅 Select the key duration to generate:');
+    return lines.join('\n');
+  }
+  function resellerTierKeyboard(tier) {
     const rows = [];
     for (let i = 0; i < RESELLER_DURATIONS.length; i += 2) {
-      rows.push(RESELLER_DURATIONS.slice(i, i + 2).map((d) => btn('📅 ' + d.label + ' — ' + resellerPrice(d.code) + ' Credits', 'rsgen:' + d.code)));
+      rows.push(RESELLER_DURATIONS.slice(i, i + 2).map((d) => btn('📅 ' + d.label + ' — ' + resellerPrice(d.code) + ' Credits', 'rsgen:' + tier + ':' + d.code)));
     }
-    rows.push([btn('🔍 Search My Key', 'rsk:search')]);
+    rows.push([btn('◀ Back', 'rsgen:back')]);
     return rows;
   }
   function resellerOwnsKey(r, k) {
@@ -1233,19 +1253,34 @@ function start(ctx) {
     lines.push('💰 <b>Your Available Credits:</b> <b>' + st.credits + '</b>');
     lines.push('🔑 <b>Keys Generated:</b> <b>' + st.keysGenerated + '</b>');
     lines.push(SEP);
-    lines.push('📅 <b>Generate Key</b> — pick a duration below');
+    lines.push('🔑 <b>Generate Key</b> — select the <b>key type</b> below:');
+    lines.push('👑 <b>Pro Key</b> — all features unlocked');
+    lines.push('🔓 <b>Simple Key</b> — M-Bot (AimBot) unlocked only');
+    lines.push('');
     lines.push('🔍 <b>My Keys</b> — search, reset or delete your own keys');
     lines.push(SEP);
     lines.push('<i>Test preview only — real keys, credits, resellers and board data are never changed.</i>');
     return lines.join('\n');
   }
   function testResellerKeyboard() {
+    return [
+      [btn('👑 Pro Key', 'trs:type:pro'), btn('🔓 Simple Key', 'trs:type:simple')],
+      [btn('🔍 Search My Key', 'trs:search')],
+      [btn('🔄 Reset Test Data', 'trs:resetdata'), btn('◀ Exit Test Mode', 'trs:exit')]
+    ];
+  }
+  function testResellerTierMenuText(st, tier) {
+    return '🧪 <b>TEST RESELLER — PREVIEW MODE</b>\n' + SEP + '\n🏪 <b>ZYVEX EXTERNAL — RESELLER PANEL</b>\n' + SEP + '\n' +
+      '🆔 <b>Reseller ID:</b> <code>TEST-RESELLER</code>\n' +
+      '💰 <b>Your Available Credits:</b> <b>' + st.credits + '</b>\n' +
+      '🏷 <b>Key Type:</b> ' + genTierLabel(tier) + '\n' + SEP + '\n📅 Select the key duration to generate:';
+  }
+  function testResellerTierKeyboard(tier) {
     const rows = [];
     for (let i = 0; i < RESELLER_DURATIONS.length; i += 2) {
-      rows.push(RESELLER_DURATIONS.slice(i, i + 2).map((d) => btn('📅 ' + d.label + ' — ' + resellerPrice(d.code) + ' Credits', 'trs:gen:' + d.code)));
+      rows.push(RESELLER_DURATIONS.slice(i, i + 2).map((d) => btn('📅 ' + d.label + ' — ' + resellerPrice(d.code) + ' Credits', 'trs:gen:' + tier + ':' + d.code)));
     }
-    rows.push([btn('🔍 Search My Key', 'trs:search')]);
-    rows.push([btn('🔄 Reset Test Data', 'trs:resetdata'), btn('◀ Exit Test Mode', 'trs:exit')]);
+    rows.push([btn('◀ Back', 'm:testrs')]);
     return rows;
   }
   function testResellerKeyKeyboard(k) {
@@ -1264,13 +1299,19 @@ function start(ctx) {
   async function handleTestResellerCallback(chatId, messageId, userId, parts) {
     const st = testResellerState(userId);
     const act = parts[1];
+    if (act === 'type') {
+      const pickTier = parts[2] === 'simple' ? 'simple' : 'pro';
+      await edit(chatId, messageId, testResellerTierMenuText(st, pickTier), testResellerTierKeyboard(pickTier));
+      return;
+    }
     if (act === 'gen') {
-      const code = parts[2];
+      const genTier = parts.length >= 4 ? (parts[2] === 'simple' ? 'simple' : 'pro') : 'pro';
+      const code = parts[parts.length - 1];
       const dur = RESELLER_DURATIONS.find((x) => x.code === code);
       if (!dur) { await showTestReseller(chatId, messageId, userId); return; }
       const price = resellerPrice(code);
       if (st.credits < price) {
-        await edit(chatId, messageId, '❌ <b>Insufficient Credits</b>\n\nRequired: <b>' + price + ' Credits</b> (' + dur.label + ')\nAvailable: <b>' + st.credits + ' Credits</b>\n\nPlease top up your credits to generate keys.\n\n<i>Test preview — real credits are not affected.</i>', testResellerKeyboard());
+        await edit(chatId, messageId, '❌ <b>Insufficient Credits</b>\n\n🏷 <b>Key Type:</b> ' + genTierLabel(genTier) + '\n📅 <b>Duration:</b> ' + dur.label + '\nRequired: <b>' + price + ' Credits</b>\nAvailable: <b>' + st.credits + ' Credits</b>\n\nPlease top up your credits to generate keys.\n\n<i>Test preview — real credits are not affected.</i>', testResellerTierKeyboard(genTier));
         return;
       }
       let key = '';
@@ -1278,7 +1319,7 @@ function start(ctx) {
         key = 'TEST-' + crypto.randomBytes(2).toString('hex').toUpperCase() + '-' + crypto.randomBytes(2).toString('hex').toUpperCase() + '-' + crypto.randomBytes(2).toString('hex').toUpperCase();
       } while (st.keys.some((x) => x.key === key));
       const rec = {
-        key, status: 'active', tier: 'pro', durationDays: dur.days, durationSeconds: dur.days * 86400, durationType: null,
+        key, status: 'active', tier: genTier, durationDays: dur.days, durationSeconds: dur.days * 86400, durationType: null,
         edition: '3105', origin: '3105', note: 'test-preview', createdAt: ctx.nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
         createdBy: { type: 'reseller', id: 'board:test', name: 'Test Reseller' }, usage: []
       };
@@ -1286,7 +1327,7 @@ function start(ctx) {
       st.credits -= price;
       st.keysGenerated += 1;
       st.keys.push(rec);
-      await edit(chatId, messageId, '🔑 <code>' + esc(key) + '</code>\n\n💳 <b>Previous Credits:</b> ' + prev + '\n💸 <b>Key Cost:</b> ' + price + '\n💰 <b>Remaining Credits:</b> ' + st.credits + '\n\n🧪 <i>Test preview — no real key was created and no real credits were deducted.</i>', testResellerKeyboard());
+      await edit(chatId, messageId, '🔑 <code>' + esc(key) + '</code>\n\n🏷 <b>Key Type:</b> ' + genTierLabel(genTier) + '\n📅 <b>Duration:</b> ' + dur.label + '\n💳 <b>Previous Credits:</b> ' + prev + '\n💸 <b>Key Cost:</b> ' + price + '\n💰 <b>Remaining Credits:</b> ' + st.credits + '\n\n🧪 <i>Test preview — no real key was created and no real credits were deducted.</i>', testResellerTierKeyboard(genTier));
       return;
     }
     if (act === 'search') {
@@ -1337,15 +1378,16 @@ function start(ctx) {
     await showTestReseller(chatId, messageId, userId);
   }
 
-  async function handleResellerGenerate(chatId, messageId, userId, code) {
+  async function handleResellerGenerate(chatId, messageId, userId, tier, code) {
     const r = findReseller(userId);
     if (!r) { await edit(chatId, messageId, '🔒 Unauthorized.', null); return; }
+    const keyTier = tier === 'simple' ? 'simple' : 'pro';
     const dur = RESELLER_DURATIONS.find((x) => x.code === code);
     if (!dur) { await showResellerPanel(chatId, messageId, r); return; }
     const price = resellerPrice(code);
     const credits = Number(r.credits) || 0;
     if (credits < price) {
-      await edit(chatId, messageId, '❌ <b>Insufficient Credits</b>\n\nRequired: <b>' + price + ' Credits</b> (' + dur.label + ')\nAvailable: <b>' + credits + ' Credits</b>\n\nPlease top up your credits to generate keys.', resellerMenuKeyboard());
+      await edit(chatId, messageId, '❌ <b>Insufficient Credits</b>\n\n🏷 <b>Key Type:</b> ' + genTierLabel(keyTier) + '\n📅 <b>Duration:</b> ' + dur.label + '\nRequired: <b>' + price + ' Credits</b>\nAvailable: <b>' + credits + ' Credits</b>\n\nPlease top up your credits to generate keys.', resellerTierKeyboard(keyTier));
       return;
     }
     const db = ctx.getDb();
@@ -1353,7 +1395,7 @@ function start(ctx) {
     let key = ctx.generateKey();
     while (db.keys.some((k) => k.key === key)) key = ctx.generateKey();
     const rec = {
-      key, status: 'active', tier: 'pro', durationDays: dur.days, durationSeconds: totalSec, durationType: null,
+      key, status: 'active', tier: keyTier, durationDays: dur.days, durationSeconds: totalSec, durationType: null,
       edition: '3105', origin: '3105', note: '', createdAt: ctx.nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
       createdBy: { type: 'reseller', id: 'board:' + r.telegramId, name: 'Reseller' }, usage: []
     };
@@ -1366,13 +1408,13 @@ function start(ctx) {
       r.credits = credits - price;
       r.keysGenerated = (Number(r.keysGenerated) || 0) + 1;
       if (!Array.isArray(r.history)) r.history = [];
-      r.history.push({ at: ctx.nowIso(), type: 'key_generate', key, duration: dur.label, days: dur.days, credits: price, balanceAfter: r.credits });
+      r.history.push({ at: ctx.nowIso(), type: 'key_generate', key, tier: keyTier, duration: dur.label, days: dur.days, credits: price, balanceAfter: r.credits });
       if (r.history.length > 300) r.history = r.history.slice(-300);
       saveBoard();
-      ctx.logKeyUsage(rec, 'created', 'Generated by reseller via Telegram (' + dur.label + ', ' + price + ' credits)', 'reseller:tg' + r.telegramId);
-      ctx.logActivity('3105', 'reseller:tg' + r.telegramId, 'key_generate', key, dur.label + ' key • -' + price + ' credits • balance ' + r.credits);
+      ctx.logKeyUsage(rec, 'created', 'Generated by reseller via Telegram (' + genTierLabel(keyTier) + ', ' + dur.label + ', ' + price + ' credits)', 'reseller:tg' + r.telegramId);
+      ctx.logActivity('3105', 'reseller:tg' + r.telegramId, 'key_generate', key, genTierLabel(keyTier) + ' ' + dur.label + ' key • -' + price + ' credits • balance ' + r.credits);
       try {
-        if (ctx.recordTx && db.editions['3105']) ctx.recordTx(db.editions['3105'], 'board:' + r.telegramId, 'key_generate', -price, r.credits, dur.label + ' key generated from Telegram reseller bot', 'reseller:tg' + r.telegramId);
+        if (ctx.recordTx && db.editions['3105']) ctx.recordTx(db.editions['3105'], 'board:' + r.telegramId, 'key_generate', -price, r.credits, genTierLabel(keyTier) + ' ' + dur.label + ' key generated from Telegram reseller bot', 'reseller:tg' + r.telegramId);
       } catch (e) {}
       ctx.saveDb();
     } catch (err) {
@@ -1384,11 +1426,11 @@ function start(ctx) {
       if (prevHistory) r.history = prevHistory;
       try { saveBoard(); } catch (e) {}
       try { ctx.saveDb(); } catch (e) {}
-      await edit(chatId, messageId, '⚠️ <b>Generation failed</b> — no credits were deducted. Please try again.', resellerMenuKeyboard());
+      await edit(chatId, messageId, '⚠️ <b>Generation failed</b> — no credits were deducted. Please try again.', resellerTierKeyboard(keyTier));
       return;
     }
-    // Reseller receives the generated license key + credit breakdown (never any reseller name / identity).
-    await edit(chatId, messageId, '🔑 <code>' + esc(key) + '</code>\n\n💳 <b>Previous Credits:</b> ' + credits + '\n💸 <b>Key Cost:</b> ' + price + '\n💰 <b>Remaining Credits:</b> ' + r.credits, resellerMenuKeyboard());
+    // Reseller receives the generated license key + type + credit breakdown (never any reseller name / identity).
+    await edit(chatId, messageId, '🔑 <code>' + esc(key) + '</code>\n\n🏷 <b>Key Type:</b> ' + genTierLabel(keyTier) + '\n📅 <b>Duration:</b> ' + dur.label + '\n💳 <b>Previous Credits:</b> ' + credits + '\n💸 <b>Key Cost:</b> ' + price + '\n💰 <b>Remaining Credits:</b> ' + r.credits, resellerTierKeyboard(keyTier));
   }
 
   // ---------- Reseller key credit prices (admin) ----------
@@ -1871,8 +1913,22 @@ function start(ctx) {
         if (parts[0] === 'rsgen' || parts[0] === 'rsk') {
           await answer(q.id, '');
           try {
-            if (parts[0] === 'rsgen') await handleResellerGenerate(chatId, messageId, userId, parts[1]);
-            else await handleResellerKeyCallback(chatId, messageId, userId, r, parts);
+            if (parts[0] === 'rsgen') {
+              const a = parts[1] || '';
+              if (a === 'back') {
+                await showResellerPanel(chatId, messageId, r);
+              } else if (parts.length === 2 && (a === 'pro' || a === 'simple')) {
+                await edit(chatId, messageId, resellerTierMenuText(r, a), resellerTierKeyboard(a));
+              } else if (parts.length >= 3) {
+                const tierPick = a === 'simple' ? 'simple' : 'pro';
+                await handleResellerGenerate(chatId, messageId, userId, tierPick, parts[2]);
+              } else {
+                // Legacy buttons (rsgen:<duration>) default to Pro.
+                await handleResellerGenerate(chatId, messageId, userId, 'pro', a);
+              }
+            } else {
+              await handleResellerKeyCallback(chatId, messageId, userId, r, parts);
+            }
           } catch (e) { await send(chatId, '⚠️ Error: ' + esc(e.message || 'unknown')); }
         } else {
           clearSession(userId);
