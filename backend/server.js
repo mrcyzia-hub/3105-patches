@@ -322,7 +322,7 @@ function computeKeyStatus(k) {
 }
 function publicKey(k) {
   return {
-    key: k.key, status: computeKeyStatus(k), durationDays: k.durationDays,
+    key: k.key, status: computeKeyStatus(k), tier: k.tier === 'simple' ? 'simple' : 'pro', durationDays: k.durationDays,
     durationSeconds: durationSecondsFor(k), durationType: k.durationType || null,
     createdBy: k.createdBy || null, origin: k.origin || null,
     createdAt: k.createdAt, activatedAt: k.activatedAt || null, expiresAt: k.expiresAt || null,
@@ -352,11 +352,48 @@ function findFeature(ed, id) {
   }
   return null;
 }
-function publicContent(ed) {
-  const out = { updatedAt: ed.updatedAt || db.updatedAt, games: {} };
+// Resolves the requesting key's tier for the content API:
+//   Simple key -> only the M-Bot (AimBot / "app") section is returned; Hologram, Mod Skin, Extras are locked (empty).
+//   Pro key / legacy requests without key credentials -> all sections.
+function resolveContentTier(req, url) {
+  try {
+    const token = String((req.headers && req.headers['x-license-token']) || '').trim();
+    const keyHeader = String((req.headers && req.headers['x-license-key']) || '').trim();
+    const auth = String((req.headers && req.headers['authorization']) || '');
+    const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+    const qKey = (url && url.searchParams) ? String(url.searchParams.get('key') || '').trim() : '';
+    let record = null;
+    let device = '';
+    if (token) {
+      const session = db.sessions.find((s) => s.token === token);
+      if (session) {
+        record = db.keys.find((k) => k.key === session.key) || null;
+        device = session.deviceId || '';
+      } else {
+        const rk = normalizeKey(token);
+        if (rk) record = db.keys.find((k) => k.key === rk) || null;
+      }
+    }
+    const bearerIsToken = bearer && db.sessions.some((s) => s.token === bearer);
+    const rawKey = keyHeader || qKey || (bearer && !bearerIsToken ? bearer : '');
+    if (!record && rawKey) {
+      const nk = normalizeKey(rawKey);
+      if (nk) record = db.keys.find((k) => k.key === nk) || null;
+    }
+    if (record && device && record.deviceId && record.deviceId !== device) return 'simple';
+    return record && record.tier === 'simple' ? 'simple' : 'pro';
+  } catch (e) {
+    return 'pro';
+  }
+}
+function publicContent(ed, tier) {
+  const effectiveTier = tier === 'simple' ? 'simple' : 'pro';
+  const out = { updatedAt: ed.updatedAt || db.updatedAt, tier: effectiveTier, games: {} };
   for (const g of GAMES) {
     const sections = {};
     for (const s of SECTIONS) {
+      // Simple Key: M-Bot (AimBot / app) only; all Pro sections stay locked.
+      if (effectiveTier === 'simple' && s !== 'app') { sections[s] = []; continue; }
       sections[s] = ed.games[g].sections[s]
         .filter((f) => f.enabled !== false && f.fileName)
         .map((f) => ({
@@ -508,7 +545,7 @@ function publicUsageList() {
   }
 
   if (pathname === '/api/v1/content' && method === 'GET') {
-    return sendJson(res, 200, publicContent(ed));
+    return sendJson(res, 200, publicContent(ed, resolveContentTier(req, url)));
   }
 
   // Public remote config for the External app (managed from the Telegram Admin Board).
@@ -647,7 +684,7 @@ function publicUsageList() {
     });
     db.sessions = db.sessions.filter((s) => new Date(s.expiresAt).getTime() > Date.now());
     saveDb();
-    return sendJson(res, 200, { ok: true, edition, token, key: record.key, activatedAt: record.activatedAt, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
+    return sendJson(res, 200, { ok: true, edition, token, key: record.key, tier: record.tier === 'simple' ? 'simple' : 'pro', activatedAt: record.activatedAt, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
   }
 
   if (pathname === '/api/v1/licenses/verify' && method === 'POST') {
@@ -674,7 +711,7 @@ function publicUsageList() {
     });
     session.expiresAt = record.expiresAt;
     saveDb();
-    return sendJson(res, 200, { ok: true, edition, key: record.key, activatedAt: record.activatedAt, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
+    return sendJson(res, 200, { ok: true, edition, key: record.key, tier: record.tier === 'simple' ? 'simple' : 'pro', activatedAt: record.activatedAt, expiresAt: record.expiresAt, durationDays: record.durationDays, durationSeconds: durationSecondsFor(record), universal: true });
   }
 
   // App Logout: ends the active key session for this device and clears the device binding.
@@ -753,7 +790,7 @@ function publicUsageList() {
         const days = DURATION_MS[durationType] ? DURATION_DAYS[durationType] : (Number(body.customDays) || 1);
         const rec = {
           key, status: 'active', durationType: DURATION_MS[durationType] ? durationType : null,
-          durationDays: days, durationSeconds: days * 86400, edition, origin: edition,
+          durationDays: days, durationSeconds: days * 86400, edition, origin: edition, tier: 'pro',
           note: String(body.note || '').slice(0, 80), createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
           createdBy: { type: 'reseller', id: r.id, name: r.name || r.username }, usage: []
         };
@@ -824,11 +861,12 @@ function publicUsageList() {
       const days = dtype ? DURATION_DAYS[dtype] : Math.min(3650, Math.max(1, parseInt(body.durationDays || 30, 10) || 30));
       const note = String(body.note || '').slice(0, 80);
       const created = [];
+      const keyTier = String(body.tier || '').toLowerCase() === 'simple' ? 'simple' : 'pro';
       for (let i = 0; i < count; i++) {
         let key = generateKey();
         while (db.keys.some((k) => k.key === key)) key = generateKey();
         const rec = {
-          key, status: 'active', durationDays: days, durationType: dtype,
+          key, status: 'active', durationDays: days, durationType: dtype, tier: keyTier,
           durationSeconds: dtype ? DURATION_MS[dtype] / 1000 : days * 86400,
           edition, origin: edition, note, createdAt: nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
           createdBy: { type: 'admin', id: 'admin', name: 'Admin' }, usage: []

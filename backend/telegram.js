@@ -340,6 +340,16 @@ function start(ctx) {
     rows.push([btn('◀ Main Menu', 'home')]);
     return rows;
   }
+  function genTierLabel(tier) { return tier === 'simple' ? '🔓 Simple Key' : '👑 Pro Key'; }
+  function genTypeText() {
+    return '🔑 <b>Generate MRCY Key</b>\n\nSelect the <b>key type</b>:\n🔓 <b>Simple Key</b> — only M-Bot (AimBot) options unlocked; Hologram, Mod Skin &amp; Extras locked\n👑 <b>Pro Key</b> — all features unlocked (M-Bot, Hologram, Mod Skin, Extras)';
+  }
+  function genTypeKeyboard() {
+    return [
+      [btn('🔓 Simple Key', 'gen:pick:simple'), btn('👑 Pro Key', 'gen:pick:pro')],
+      [btn('◀ Main Menu', 'home')]
+    ];
+  }
   function genAskText(customName) {
     return '🔑 <b>Generate MRCY Key</b>\n\n' + (customName ? 'Custom key name: <code>' + esc(customName) + '</code>\n\n' : '') + 'Select duration for the new key:';
   }
@@ -349,6 +359,7 @@ function start(ctx) {
     const totalSec = d.durationSeconds;
     const label = fmtDuration(totalSec);
     const created = [];
+    const tier = d.tier === 'simple' ? 'simple' : 'pro';
     const dms = ctx.DURATION_MS || {};
     for (let i = 0; i < Math.max(1, count); i++) {
       let key;
@@ -361,7 +372,7 @@ function start(ctx) {
       }
       const std = Object.keys(dms).find((tp) => dms[tp] / 1000 === totalSec);
       const rec = {
-        key, status: 'active',
+        key, status: 'active', tier,
         durationDays: Math.round((totalSec / 86400) * 100) / 100,
         durationType: std || null,
         durationSeconds: totalSec,
@@ -372,10 +383,10 @@ function start(ctx) {
       db.keys.push(rec);
       created.push(rec);
     }
-    ctx.logActivity(panel, 'admin:telegram', 'key_generate', created.length + ' key(s)', label + ' • universal • ' + (d.note || 'no note'));
+    ctx.logActivity(panel, 'admin:telegram', 'key_generate', created.length + ' key(s)', label + ' • universal • ' + genTierLabel(tier) + ' • ' + (d.note || 'no note'));
     ctx.saveDb();
     clearSession(userId);
-    const lines = ['✅ <b>Generated ' + created.length + ' universal key(s)</b>', 'Works on both 3105 and 3106 apps.', ''];
+    const lines = ['✅ <b>Generated ' + created.length + ' universal key(s)</b> — ' + genTierLabel(tier), 'Works on both 3105 and 3106 apps.', ''];
     created.forEach((k) => lines.push('🔑 <code>' + esc(k.key) + '</code> — ' + label));
     if (created.length > 15) lines.push('', '…and ' + (created.length - 15) + ' more keys (saved in database).');
     lines.push('', 'Tap a key below to manage it:');
@@ -473,6 +484,10 @@ function start(ctx) {
     lines.push('🔑 <b>KEY DETAILS</b>');
     lines.push('');
     lines.push('🔐 <b>Key Name:</b> <code>' + esc(k.key) + '</code>');
+    const keyTier = k.tier === 'simple' ? 'simple' : 'pro';
+    lines.push(keyTier === 'simple'
+      ? '🏷 <b>Key Type:</b> 🔓 <b>Simple Key</b> — M-Bot (AimBot) unlocked • Hologram / Mod Skin / Extras 🔒 locked'
+      : '🏷 <b>Key Type:</b> 👑 <b>Pro Key</b> — all features unlocked (M-Bot, Hologram, Mod Skin, Extras)');
     lines.push('⏳ <b>Key Duration:</b> ' + esc(fmtDuration(ctx.durationSecondsFor(k))) + (k.durationType ? ' (' + esc(k.durationType) + ')' : ''));
     let remaining = 'Not activated yet';
     if (k.expiresAt && k.activatedAt) {
@@ -864,7 +879,7 @@ function start(ctx) {
       let key = ctx.generateKey();
       while (db.keys.some((k) => k.key === key)) key = ctx.generateKey();
       const rec = {
-        key, status: 'active', durationDays: days, durationSeconds: totalSec, durationType: null,
+        key, status: 'active', tier: 'pro', durationDays: days, durationSeconds: totalSec, durationType: null,
         edition: '3106', origin: '3106', note: '', createdAt: ctx.nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
         createdBy: { type: 'reseller', id: 'board:' + r.telegramId, name: 'Reseller' }, usage: []
       };
@@ -993,7 +1008,7 @@ function start(ctx) {
     let key = ctx.generateKey();
     while (db.keys.some((k) => k.key === key)) key = ctx.generateKey();
     const rec = {
-      key, status: 'active', durationDays: dur.days, durationSeconds: totalSec, durationType: null,
+      key, status: 'active', tier: 'pro', durationDays: dur.days, durationSeconds: totalSec, durationType: null,
       edition: '3106', origin: '3106', note: '', createdAt: ctx.nowIso(), activatedAt: null, expiresAt: null, deviceId: null,
       createdBy: { type: 'reseller', id: 'board:' + r.telegramId, name: 'Reseller' }, usage: []
     };
@@ -1126,12 +1141,7 @@ function start(ctx) {
       await showHome(chatId, null, true);
       return;
     }
-    if (command === '/gen') {
-      clearSession(userId);
-      setSession(userId, 'gen', 'menu', {});
-      await send(chatId, genAskText(''), genDurationKeyboard(false));
-      return;
-    }
+    if (command === '/gen') { clearSession(userId); setSession(userId, 'gen', 'menu', {}); await send(chatId, genTypeText(), genTypeKeyboard()); return; }
     if (command === '/keys') {
       clearSession(userId);
       setSession(userId, 'key_search', '', {});
@@ -1324,7 +1334,7 @@ function start(ctx) {
         const oldName = f.name;
         f.name = text.slice(0, 60);
         f.updatedAt = ctx.nowIso();
-        const n = syncRename(f, d.sec, oldName);
+        const n = 1; // each slot keeps its own independent name (no cross-slot rename)
         ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
         ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, d.g + '/' + d.sec + ' • renamed from ' + oldName + (n > 1 ? ' • synced ' + n + ' records' : ''));
       } else {
@@ -1352,7 +1362,7 @@ function start(ctx) {
       const oldName = f.name;
       f.name = text.slice(0, 60);
       f.updatedAt = ctx.nowIso();
-      const n = syncRename(f, d.sec, oldName);
+      const n = 1; // each slot keeps its own independent name (no cross-slot rename)
       ctx.getDb().editions[d.ed].updatedAt = ctx.nowIso();
       ctx.logActivity(d.ed, 'admin:telegram', 'feature_update', f.name, d.g + '/' + d.sec + ' • option name ' + oldName + ' → ' + f.name + (n > 1 ? ' • synced ' + n : ''));
       ctx.saveDb();
@@ -1512,7 +1522,7 @@ function start(ctx) {
     try {
       // ----- Navigation -----
       if (data === 'home') { clearSession(userId); await showHome(chatId, messageId); return; }
-      if (data === 'm:gen') { clearSession(userId); setSession(userId, 'gen', 'menu', {}); await edit(chatId, messageId, genAskText(''), genDurationKeyboard(false)); return; }
+      if (data === 'm:gen') { clearSession(userId); setSession(userId, 'gen', 'menu', {}); await edit(chatId, messageId, genTypeText(), genTypeKeyboard()); return; }
       if (data === 'm:keys') { clearSession(userId); setSession(userId, 'key_search', '', {}); await edit(chatId, messageId, '🗝 <b>Manage Keys</b>\n\nPlease Send Your Key:', [CANCEL_ROW]); return; }
       if (data === 'm:slots') { clearSession(userId); await showSlotsList(chatId, messageId, 0); return; }
       if (parts[0] === 'm' && parts[1] === 'slots' && parts[2] != null) { clearSession(userId); await showSlotsList(chatId, messageId, parts[2]); return; }
@@ -1533,11 +1543,18 @@ function start(ctx) {
         if (parts[1] === 'start') {
           clearSession(userId);
           setSession(userId, 'gen', 'menu', {});
-          await edit(chatId, messageId, genAskText(''), genDurationKeyboard(false));
+          await edit(chatId, messageId, genTypeText(), genTypeKeyboard());
+          return;
+        }
+        if (parts[1] === 'pick') {
+          const tierPick = parts[2] === 'simple' ? 'simple' : 'pro';
+          setSession(userId, 'gen', 'menu', { tier: tierPick });
+          await edit(chatId, messageId, '🔑 <b>Generate MRCY Key</b> — ' + genTierLabel(tierPick) + '\n\nSelect duration for the new key:', genDurationKeyboard(false));
           return;
         }
         if (parts[1] === 'name') {
-          setSession(userId, 'gen', 'custom_name', {});
+          const curName = getSession(userId);
+          setSession(userId, 'gen', 'custom_name', { tier: curName && curName.data && curName.data.tier === 'simple' ? 'simple' : 'pro' });
           await edit(chatId, messageId, '✏️ <b>Custom Name Key</b>\n\nSend the custom key name (4–40 chars: letters, numbers, . _ -).\nExample: <code>VIP-2026-KEY</code>\n<i>No MRCY / MERCY branding allowed.</i>', [CANCEL_ROW]);
           return;
         }
@@ -1547,14 +1564,16 @@ function start(ctx) {
             const legacy = { hourly: '1h', weekly: '7d', monthly: '30d', custom: 'cd' };
             code = legacy[parts[3]] || '1d';
           }
+          const curDur = getSession(userId);
+          const tierDur = curDur && curDur.data && curDur.data.tier === 'simple' ? 'simple' : 'pro';
           if (code === 'ch' || code === 'cd') {
-            setSession(userId, 'gen', code === 'ch' ? 'hours' : 'days', {});
+            setSession(userId, 'gen', code === 'ch' ? 'hours' : 'days', { tier: tierDur });
             await edit(chatId, messageId, code === 'ch' ? '⏱ Send custom duration in <b>hours</b> (e.g. 2 or 12):' : '📅 Send custom duration in <b>days</b> (e.g. 5 or 45):', [CANCEL_ROW]);
             return;
           }
           const sec = genDurationSeconds(code);
           if (!sec) { await edit(chatId, messageId, genAskText(''), genDurationKeyboard(false)); return; }
-          setSession(userId, 'gen', 'count', { panel: '3106', durationSeconds: sec, customName: null });
+          setSession(userId, 'gen', 'count', { panel: '3106', durationSeconds: sec, customName: null, tier: tierDur });
           await edit(chatId, messageId, '🔑 <b>Generate MRCY Key</b>\n\nDuration: <b>' + fmtDuration(sec) + '</b>\nHow many keys? Send a number (1–50):', [CANCEL_ROW]);
           return;
         }
